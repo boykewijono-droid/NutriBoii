@@ -256,6 +256,59 @@ The app's **Logs** screen shows each post it made.
 - **Weigh-ins: one per day, the morning one.** A second weigh-in never adds to
   the first, and an evening one never replaces a morning one.
 
+## When weigh-ins or scans stop arriving
+
+It has happened twice, and both times nothing failed visibly: an app's link
+into Health Connect lapsed while every switch still showed "on". The
+dashboard warns after 3 days without a weigh-in and 21 days without a scan.
+Find the break by working along the chain, then fix that one link.
+
+**Find it.** Open **Health Connect → Data and access → Body measurements →
+Weight** (or Body fat, or Basal metabolic rate) → **Entries**.
+
+- The newest entry is recent, but NutriBoii lacks it: the break is HC
+  Webhook. Check its Data Types and its Health Connect read permissions, then
+  **Manual Sync → Past 30 Days**.
+- The newest entry is old: the app that should write it has stopped. Check
+  that app's own data first (Google Fit or Zepp Life for the scale, the
+  InBody app for scans). If it has the new reading, its write into Health
+  Connect is what broke.
+
+**Fix the scale (Mi scale → Zepp Life → Google Fit → Health Connect).**
+Stopped 18 Oct 2026 and fixed 16 Nov.
+
+1. **Google Fit → Profile → Settings → Health Connect → "Sync Fit with
+   Health Connect"**: turn it off, then on, and allow what it asks.
+2. **Health Connect → App permissions → Fit**: under **Allowed to write**,
+   **Weight** and **Body fat** must be on. Fit needs nothing under "Allowed
+   to read", and its BMR is an estimate NutriBoii never uses.
+3. Fit then refills the missing days in Health Connect by itself. Run
+   **HC Webhook → Manual Sync → Past 30 Days** to bring them into the sheet,
+   while the oldest missing day is still within 30 days.
+
+**Fix the InBody app (InBody app → Health Connect).** Scans stopped after
+17 Oct 2026 and were fixed 28 Nov. Re-granting permissions in Health Connect
+and relinking in the app did NOT help; resetting the app did.
+
+1. Make sure you know your InBody login. Scans are stored in your InBody
+   account online, so a reset loses nothing else.
+2. **Settings → Apps → InBody → Storage → Clear data.**
+3. Open InBody, sign in, go to **Health Connect Linking**, and turn on **Body
+   Composition Data Sync** (that is the one for scans) and **Activity Data
+   Sync**. Allow everything it asks.
+4. **"Connected app"** on that page is a separate setting: **Samsung
+   Health**. Never Google Fit: a scan relayed through Fit arrives looking like
+   a Mi scale weigh-in.
+5. Open the newest result, then check Health Connect → Body fat → Entries for
+   it. It reaches NutriBoii at the next hourly sync.
+
+The InBody app writes a scan when it is measured, not afterwards, so any scan
+taken while the link was broken has to be added through Claude Chat from a
+screenshot of the result.
+
+**Samsung Health is not a way round this.** It shows the InBody scans, but it
+never passes another app's data on into Health Connect.
+
 ## Changing how often
 
 | What | Where | Default |
