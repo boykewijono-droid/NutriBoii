@@ -5,6 +5,8 @@ Static HTML on GitHub Pages, no backend, no build step, no scheduled job.
 
 **Activity sync from Samsung Health, hourly: [SYNC.md](SYNC.md)**
 
+**What changed, version by version: [CHANGELOG.md](CHANGELOG.md)**
+
 **Theme:** the button beside *Refresh* cycles **Auto** (follows your phone)
 → **Light** → **Dark**.
 
