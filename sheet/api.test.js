@@ -934,6 +934,189 @@ console.log('\n=== activity_factor_pct scales the activity burn, never the BMR =
      rowOf(w.sheets, 'Daily Log', '2026-10-30')[6] === 10000 && rowOf(w.sheets, 'Daily Log', '2026-10-30')[11] === 1866 - 2000);
 }
 
+/* ---- the adjustment for estimated meals ---------------------------------
+ * The same world: BMR 1,685, 10,000 steps at 75.4 kg = 301.6 of activity.
+ * Targets: activity_factor_pct 62 (the old method) and estimate_adjust_pct 15.
+ *
+ *   on the new method the activity counts in full: 1685 + 301.6  = 1,987
+ *   on the old one it is scaled:  1685 + 301.6 x 0.62 = 1685 + 187.0 = 1,872
+ *
+ * Today's meals:
+ *   home coffee   100 kcal, F2   label
+ *   chicken rice  520 kcal, F18  estimate
+ *   Sukiya bowl   600 kcal, F20  chain
+ *   = 1,220 logged, 40 g fat
+ *   adjustment = 15% x (520 + 600/3) = 15% x 720 = 108 kcal, 108/9 = 12 g fat
+ *   deficit    = 1,987 - 1,220 - 108 = 659
+ */
+console.log('\n=== the adjustment for estimated meals ===');
+{
+  const yday = fmt.format(new Date(Date.now() - 86400000));
+  const targets = (w, rows) => {
+    w.sheets['Targets'] = makeSheet(['Key', 'Value', 'Unit', 'Notes']);
+    w.sheets['Targets'].getRange(2, 1, rows.length, 4).setValues(rows.map(r => [r[0], r[1], '%', '']));
+  };
+  const world = (pct) => {
+    const w = setup();
+    call(w.sheets, w.store, { token: 'TESTTOKEN', action: 'scan', format: 'json',
+                              date: '2026-10-17', weight: '75.4', bodyFat: '19.2', bmr: '1685' });
+    targets(w, [['activity_factor_pct', 62]].concat(pct == null ? [] : [['estimate_adjust_pct', pct]]));
+    return w;
+  };
+  const api = (w, p) => asJson(call(w.sheets, w.store, Object.assign({ token: 'TESTTOKEN', format: 'json' }, p)));
+  const meal = (w, date, note, kcal, f, source) => api(w, Object.assign({ action: 'log', date, mealNote: note,
+    addCalories: String(kcal), addProtein: '10', addFat: String(f), addCarbs: '10' }, source ? { source } : {}));
+  const named = (w, date) => { const r = rowOf(w.sheets, 'Daily Log', date), o = {};
+    ['Date','DayType','Cal_Eaten','Protein_g','Fat_g','Carbs_g','Steps','ActiveCal','ExerciseCal','BMR','TDEE','Deficit',
+     'GymDay','Notes','ExerciseMin','WorkoutSteps','EstAdjPct','EstAdjKcal']
+      // a cell never written is blank in a real sheet; this mock's rows are just shorter
+      .forEach((h, i) => o[h] = r[i] === undefined ? '' : r[i]); return o; };
+
+  const w = world(15);
+  api(w, { action: 'log', date: today, steps: '10000' });
+  meal(w, today, 'home coffee', 100, 2, 'label');
+  meal(w, today, 'chicken rice', 520, 18, 'Estimate');
+  const r = meal(w, today, 'Sukiya bowl', 600, 20, 'chain');
+  let d = named(w, today);
+  ok('each line says where its numbers came from', d.Notes.split('\n').join(' | ') ===
+     '- home coffee (100 kcal, P10 F2 C10, label) | - chicken rice (520 kcal, P10 F18 C10, estimate) | ' +
+     '- Sukiya bowl (600 kcal, P10 F20 C10, chain)', d.Notes);
+  ok('today is stamped with the percentage in force', d.EstAdjPct === 15, d.EstAdjPct);
+  ok('15% of the estimate, a third of that on the chain: 108 kcal', d.EstAdjKcal === 108, d.EstAdjKcal);
+  ok('the activity counts in full on the new method (1,987, not 1,872)', d.TDEE === 1987, d.TDEE);
+  ok('the deficit takes the adjustment off: 1987 - 1220 - 108 = 659', d.Deficit === 659, d.Deficit);
+  ok('what was logged stays as logged', d.Cal_Eaten === 1220 && d.Fat_g === 40, d.Cal_Eaten + ' / ' + d.Fat_g);
+  ok('the reply Chat reads says it all', r.summary ===
+     '1220 kcal logged + 108 for estimated meals (15%, chains 5%) = 1328 kcal eaten · burn 1987 · deficit +659 · ' +
+     'P 30g · F 52g (40 logged + 12 for estimated meals)', r.summary);
+  ok('and the JSON carries it as numbers', JSON.stringify(r.adjustment) ===
+     JSON.stringify({ pct: 15, chainPct: 5, kcal: 108, fat: 12, eaten: 1328, fatTotal: 52 }), JSON.stringify(r.adjustment));
+
+  const bad = meal(w, today, 'mystery', 300, 5, 'restaurant');
+  ok('a source that is not label, chain or estimate refuses', !bad.ok && /label, chain or estimate/.test(bad.error), bad.error);
+  ok('...before anything was written', named(w, today).Cal_Eaten === 1220 && !/mystery/.test(named(w, today).Notes));
+
+  // no source said: an estimate. 15% x (520 + 300 + 200) = 153
+  meal(w, today, 'kaya toast', 300, 12);
+  ok('a meal with no source is counted as an estimate (153)', named(w, today).EstAdjKcal === 153, named(w, today).EstAdjKcal);
+  ok('...and its line carries no source', /- kaya toast \(300 kcal, P10 F12 C10\)$/m.test(named(w, today).Notes));
+
+  // he made the toast at home: 15% x (520 + 200) = 108 again
+  const e = api(w, { action: 'edit', date: today, match: 'kaya', newSource: 'label' });
+  ok('edit can change just the source', e.ok && named(w, today).EstAdjKcal === 108, e.error || named(w, today).EstAdjKcal);
+  ok('...and says so', /source none -> label/.test(e.summary) && /The day now: 1520 kcal logged \+ 108/.test(e.summary), e.summary);
+  ok('...keeping the numbers', /- kaya toast \(300 kcal, P10 F12 C10, label\)$/m.test(named(w, today).Notes));
+  ok('a bad newSource refuses', !api(w, { action: 'edit', date: today, match: 'kaya', newSource: 'hawker' }).ok);
+
+  // the Sukiya bowl comes out: 15% x 520 = 78
+  const u = api(w, { action: 'unlog', date: today, match: 'sukiya' });
+  ok('unlog moves the adjustment with the meal (78)', u.ok && named(w, today).EstAdjKcal === 78, u.error || named(w, today).EstAdjKcal);
+  ok('...and the reply gives the day after it', /The day now: 920 kcal logged \+ 78 for estimated meals/.test(u.summary), u.summary);
+
+  // calories with no line to say what they were: an estimate. 15% x (520 + 200) = 108
+  api(w, { action: 'log', date: today, addCalories: '200' });
+  ok('calories no line accounts for count as an estimate (108)', named(w, today).EstAdjKcal === 108, named(w, today).EstAdjKcal);
+
+  // a finished day from before the switch has no stamp, and keeps the old
+  // method: its row was written while estimate_adjust_pct was not set
+  targets(w, [['activity_factor_pct', 62]]);
+  api(w, { action: 'log', date: yday, steps: '0' });
+  targets(w, [['activity_factor_pct', 62], ['estimate_adjust_pct', 15]]);
+  meal(w, yday, 'chicken rice', 520, 18, 'estimate');
+  api(w, { action: 'log', date: yday, steps: '10000' });
+  d = named(w, yday);
+  ok('a past day is not moved onto the new method', d.EstAdjPct === '' && d.EstAdjKcal === '', d.EstAdjPct + '/' + d.EstAdjKcal);
+  ok('...it keeps the activity adjustment: 1,872, deficit 1352', d.TDEE === 1872 && d.Deficit === 1872 - 520, d.TDEE + '/' + d.Deficit);
+  ok('...and its reply has no adjustment in it', !/estimated meals/.test(api(w, { action: 'get', date: yday }).summary));
+
+  // a finished day keeps the percentage it had when the setting moves
+  const rr = w.sheets['Daily Log']._grid.findIndex(x => String(x[0]).slice(0, 10) === yday) + 1;
+  w.sheets['Daily Log'].getRange(rr, 17).setValue(15);
+  targets(w, [['activity_factor_pct', 62], ['estimate_adjust_pct', 20]]);
+  meal(w, yday, 'late snack', 200, 5, 'estimate');
+  d = named(w, yday);
+  ok('a finished day keeps its 15% when the setting goes to 20', d.EstAdjPct === 15 && d.EstAdjKcal === 108,
+     d.EstAdjPct + '/' + d.EstAdjKcal);
+  api(w, { action: 'log', date: today, addCalories: '0' });
+  ok('...while today follows it to 20 (20% x 720 = 144)', named(w, today).EstAdjPct === 20 && named(w, today).EstAdjKcal === 144,
+     named(w, today).EstAdjPct + '/' + named(w, today).EstAdjKcal);
+  call(w.sheets, w.store, {}, 'recomputeAllDays');
+  ok('recomputeAllDays leaves a finished day its own percentage', named(w, yday).EstAdjPct === 15 && named(w, yday).EstAdjKcal === 108);
+
+  // but a day that had NO row until after the switch (a late backfill, a sync
+  // re-send) has no "as it was" to keep: it is made on the new method, or it
+  // would sit on 62% for good. The setting is 20 by now:
+  // 20% x 520 = 104; 1987 - 520 - 104 = 1363
+  const dayBefore = fmt.format(new Date(Date.now() - 2 * 86400000));
+  meal(w, dayBefore, 'chicken rice', 520, 18, 'estimate');
+  api(w, { action: 'log', date: dayBefore, steps: '10000' });
+  d = named(w, dayBefore);
+  ok('a past day first written after the switch is made on the new method',
+     d.EstAdjPct === 20 && d.EstAdjKcal === 104 && d.TDEE === 1987 && d.Deficit === 1363,
+     JSON.stringify([d.EstAdjPct, d.EstAdjKcal, d.TDEE, d.Deficit]));
+
+  // the setting as it may be typed: "15%" in a percent-formatted cell is 0.15
+  const frac = world(0.15);
+  meal(frac, today, 'chicken rice', 520, 18, 'estimate');
+  ok('0.15 (a cell formatted as a percentage) is read as 15%, not 0.15%',
+     named(frac, today).EstAdjPct === 15 && named(frac, today).EstAdjKcal === 78,
+     named(frac, today).EstAdjPct + '/' + named(frac, today).EstAdjKcal);
+  const spelt = setup();
+  call(spelt.sheets, spelt.store, { token: 'TESTTOKEN', action: 'scan', format: 'json', date: '2026-10-17', weight: '75.4', bmr: '1685' });
+  targets(spelt, [['Estimate adjust pct', '15%']]);
+  meal(spelt, today, 'chicken rice', 520, 18, 'estimate');
+  ok('the key and value read the way the dashboard reads them ("Estimate adjust pct", "15%")',
+     named(spelt, today).EstAdjPct === 15, named(spelt, today).EstAdjPct);
+
+  // the switch is the Targets setting: without it, today stays on the old method
+  const off = world(null);
+  meal(off, today, 'chicken rice', 520, 18, 'estimate');
+  api(off, { action: 'log', date: today, steps: '10000' });
+  d = named(off, today);
+  ok('without estimate_adjust_pct nothing changes: no stamp, 62% activity', d.EstAdjPct === '' && d.TDEE === 1872 &&
+     d.Deficit === 1352, JSON.stringify([d.EstAdjPct, d.TDEE, d.Deficit]));
+  ok('...though the line still records its source', /chicken rice \(520 kcal, P10 F18 C10, estimate\)/.test(d.Notes));
+  const slip = world(60);
+  meal(slip, today, 'chicken rice', 520, 18, 'estimate');
+  ok('a slip like 60% is ignored, not obeyed', named(slip, today).EstAdjPct === '');
+  targets(off, [['activity_factor_pct', 62], ['estimate_adjust_pct', 15]]);
+  api(off, { action: 'log', date: today, addCalories: '0' });
+  ok('setting it switches today over on the next write', named(off, today).EstAdjPct === 15 &&
+     named(off, today).TDEE === 1987 && named(off, today).EstAdjKcal === 78);
+  targets(off, [['activity_factor_pct', 62]]);
+  api(off, { action: 'log', date: today, addCalories: '0' });
+  ok('and taking it out switches today back', named(off, today).EstAdjPct === '' && named(off, today).EstAdjKcal === '' &&
+     named(off, today).TDEE === 1872);
+  const zero = world(0);
+  meal(zero, today, 'chicken rice', 520, 18, 'estimate');
+  api(zero, { action: 'log', date: today, steps: '10000' });
+  ok('0% is a real setting: full activity, nothing added', named(zero, today).EstAdjPct === 0 &&
+     named(zero, today).EstAdjKcal === 0 && named(zero, today).TDEE === 1987);
+
+  // The fat that counts includes the estimated meals' share. 600 kcal of
+  // hawker food adds 90 kcal, 10 g of fat: 62 g logged is 72 g counted.
+  const f = world(15);
+  meal(f, today, 'nasi lemak', 600, 75, 'estimate');
+  api(f, { action: 'log', date: today, noteLine: 'fat over from nasi lemak' });
+  api(f, { action: 'edit', date: today, match: 'nasi', newFat: '62' });
+  ok('62 g logged + 10 for estimated meals is still over 70: the fat line stays',
+     /fat over from nasi lemak/.test(named(f, today).Notes), named(f, today).Notes);
+  const e2 = api(f, { action: 'edit', date: today, match: 'nasi', newFat: '58' });
+  ok('58 + 10 = 68 is within it: the fat line goes', !/fat over/.test(named(f, today).Notes) && e2.fatNoteRemoved,
+     named(f, today).Notes);
+
+  // through the Inbox, as Chat sends it
+  const ib = world(15);
+  ib.sheets['Inbox'] = makeSheet(['Request', 'Status', 'Result', 'Done']);
+  ib.sheets['Inbox'].getRange(2, 1).setValue('action=log&date=today&addCalories=520&addProtein=32&addFat=18&addCarbs=60' +
+    '&mealNote=chicken%20rice&source=estimate&n=abcdef');
+  call(ib.sheets, ib.store, {}, 'processInbox');
+  const res = ib.sheets['Inbox']._grid[1];
+  ok('the Inbox carries the source through', res[1] === 'ok' && /chicken rice \(520 kcal, P32 F18 C60, estimate\)/.test(named(ib, today).Notes),
+     JSON.stringify(res));
+  ok('...and its result is the summary with the adjustment', /520 kcal logged \+ 78 for estimated meals/.test(res[2]), res[2]);
+}
+
 console.log('\n' + '='.repeat(46));
 console.log('  ' + pass + ' passed, ' + fail + ' failed');
 console.log('='.repeat(46));

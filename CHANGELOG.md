@@ -8,26 +8,67 @@ here in the same commit. A change that needs something done outside the repo
 (redeploying `api.gs`, re-pasting Chat's instructions, a setting in the
 Targets tab) says so under **To apply**.
 
-## Planned
-
-Decided, not built yet:
+## 1.11 · 29 Nov 2026
 
 - **Correct the food, not the activity.** The 62% activity adjustment (1.9)
-  is replaced by an adjustment on estimated meals:
-  - Each meal is marked when it is logged: **label** (a nutrition label, a
-    brand whose label can be found online, or food weighed at home with known
-    ingredients) or **estimate** (restaurant, hawker, takeaway, or cooked by
-    someone else). Only estimated meals are adjusted.
-  - The adjustment raises calories **and fat**. Protein is left as logged.
-  - It is shown as its own line, "Adjustment for estimated meals", with an
-    info control giving the percentage. The diary keeps what was actually
-    said.
-  - The percentage is set from his weight, as the 62% was, and the activity
-    goes back to 100%, so the burn matches his watch.
-  - **Past days stay as they are**, on the 62% activity method.
-- **Surplus and deficit, never "over burn".** When he has eaten more than his
-  burn, the Today card shows one number, the surplus. "Past plan" moves into
-  the info panel.
+  is replaced by an adjustment on the meals whose numbers are a guess:
+  - Each meal says where its numbers came from: **label** (a nutrition label,
+    or made at home from known ingredients), **chain** (a restaurant chain
+    that publishes its nutrition) or **estimate** (hawker, restaurant, café,
+    bakery, takeaway, cooked by someone else). A meal that does not say
+    counts as an estimate.
+  - Estimate meals count **15%** higher, chain meals **5%** (a third of it:
+    sauces, chilli and portions), label meals as logged. The extra counts as
+    fat (÷ 9, the hidden oil); protein and carbs stay as logged.
+  - The activity counts in full again, so the burn matches the watch.
+  - The diary keeps what was said. The adjustment is its own line,
+    "Adjustment for estimated meals", with an (i), on the Today card's **?**
+    panel and the day sheet; "Eaten", the deficit, fat and every average
+    include it. Each meal in the Meals list says its source.
+  - **15% is from his own data.** 402 meals of 19 Sep – 28 Nov sorted into
+    the three kinds, against the 189-a-day gap between the full burn (2,173)
+    and what his weight said (1,984 ± 29) over 31 Aug – 28 Nov. Run over those
+    90 days, the method counts a surplus of 41 a day where his weight showed
+    37; with no correction at all it would have counted a deficit of 152.
+  - **Past days stay as they are.** A day's new `EstAdjPct` column says which
+    method it is on; days before the switch have it blank and keep 62%
+    activity. A finished day keeps its percentage, so recalibrating never
+    rewrites the past. A day that had no row until after the switch (a late
+    backfill) is made on the new method.
+  - Safe against slips: "15%" in a cell formatted as a percentage (stored as
+    0.15) reads as 15; the key may be typed "Estimate adjust pct"; if the
+    Targets tab fails to load, today keeps the percentage in its own row
+    instead of losing the adjustment. There is no default of 0: 0 means
+    "nothing added", the most generous setting there is.
+- **The Health Report's scale check compares deficits**: what NutriBoii
+  counted against what his weight shows. "Too generous" (the direction that
+  gains fat) is red, "too strict" amber. After six weeks on the new method it
+  says what `estimate_adjust_pct` his weight supports.
+- **Surplus and deficit, never "over burn".** Past the burn, the Today card
+  shows one number, the surplus; how far past the plan is in the **?** panel.
+  Yesterday's strip, the day sheet, the chart tooltips and Chat's summary say
+  a surplus as a surplus, never as a negative deficit.
+- Today's forecast counts the usual days' activity the way today counts it,
+  so the first weeks after the switch do not forecast a burn 50 too low.
+- Chat marks every meal and shows the mark in "Log it?". It must not change
+  how it estimates: the 15% was measured on its estimates as they are.
+- The cache-stamp check reads files with LF line endings, so it passes on a
+  Windows checkout.
+
+Commits: pull request #3.
+To apply, in this order:
+
+1. Redeploy `api.gs`: paste, save, then Manage deployments → ✏️ → Version:
+   New version, on **every** active deployment (the phone's and the one the
+   Inbox trigger runs are both this file).
+2. Merge the pull request (the dashboard goes live within ten minutes).
+3. Add `estimate_adjust_pct` = `15` to the Targets tab. This is the switch:
+   today goes onto the new method at the next write; days before stay on
+   62%. Leave `activity_factor_pct` at 62: the old days still use it.
+4. Re-paste Chat's instructions (`sheet/claude-project-instructions.md`).
+5. Do not run `recomputeAllDays`; nothing needs it.
+
+The Daily Log gains its two new columns by itself on the first write.
 
 ## 1.10.1 · 28 Nov 2026
 

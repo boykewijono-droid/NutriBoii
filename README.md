@@ -60,6 +60,8 @@ One row in `Daily Log`, columns in this order:
 | `Notes` | `fat over from cashews + oil` | free text, and see below |
 | `ExerciseMin` | `75` | how long the day's workouts ran, synced |
 | `WorkoutSteps` | `975` | steps taken during workouts, synced |
+| `EstAdjPct` | `15` | the adjustment for estimated meals this day was given; blank on days before it. Written by the API |
+| `EstAdjKcal` | `108` | what that adds to the day's food. Written by the API |
 
 Blank means *not known*. It is rendered as an em dash and left out of every
 average. It is never treated as zero.
@@ -70,22 +72,48 @@ same function in `assets/app.js` recomputes it for the page — and a check
 feeds both 20,000 random days to prove they do:
 
 ```
-TDEE    = BMR
-        + workouts:  ExerciseCal − (BMR ÷ 1440 × ExerciseMin)
-        + steps:     (Steps − WorkoutSteps) × 0.0004 × morning weight
-Deficit = TDEE − Cal_Eaten
+TDEE       = BMR
+           + workouts:  ExerciseCal − (BMR ÷ 1440 × ExerciseMin)
+           + steps:     (Steps − WorkoutSteps) × 0.0004 × morning weight
+EstAdjKcal = estimate_adjust_pct% × (estimate meals' kcal + chain meals' kcal ÷ 3)
+Deficit    = TDEE − (Cal_Eaten + EstAdjKcal)
 ```
 
-**The activity share.** Workouts and steps are the watch's estimate; weight is
-the outcome. `activity_factor_pct` in the Targets tab (100 when unset) is how
-much of the workouts-plus-steps part is counted, in the API and on the page
-alike. BMR is measured and never scaled, so a day's burn cannot fall below
-it. The scale check on the Health Report works out the share his weight
-supports and names it once there are six weeks of weigh-ins: over 22 Aug to
-15 Nov 2026 the formula averaged 2,152, his weight said 1,975, and the share
-that matches is 62. After changing it, run `recomputeAllDays` once from the
-Apps Script editor to bring the sheet's older rows along; new writes and the
-dashboard use it at once.
+**The adjustment for estimated meals.** The burn and the food are both
+estimates; his weight is the outcome. Over 31 Aug – 28 Nov 2026 the burn
+above averaged 2,173 a day, his weight said 1,984 ± 29 with the food as
+logged: a gap of about 190 a day that the scale cannot place. It is put on
+the meals whose numbers are a guess:
+
+- Every meal line says where its numbers came from: `label` (a nutrition
+  label, or made at home from known ingredients), `chain` (a chain that
+  publishes its nutrition) or `estimate` (hawker, restaurant, café, bakery,
+  takeaway, cooked by others). A line that does not say, and calories no line
+  accounts for, count as `estimate`.
+- Estimate meals count `estimate_adjust_pct` (15%) higher, chain meals a third
+  of that, label meals as logged. The extra counts as fat (÷ 9): hidden oil is
+  where the missing calories usually are. Protein and carbs are as logged.
+- The diary and `Cal_Eaten` keep what was logged; the adjustment is its own
+  line on the Today card and the day sheet, with an (i) that explains it.
+- The activity counts in full, so the burn matches the watch.
+
+15% came from his own data: the 402 meals of 19 Sep – 28 Nov sorted into the
+three kinds (62% of the calories were estimates, 3% chain), set against that
+190-a-day gap. Run over the same 90 days, the method counts a surplus of 41 a
+day where his weight showed 37, inside the ±29 range; with no correction at
+all it would have shown a deficit of 152.
+
+**Which days are on it.** A day's `EstAdjPct` says so. Today's follows
+`estimate_adjust_pct` in the Targets tab until midnight; a finished day keeps
+what it had, so recalibrating never rewrites the past. Days before the switch
+have it blank and stay on the old method: `activity_factor_pct` (62%) of the
+workouts and steps, nothing added to the food. Leaving `estimate_adjust_pct`
+out of the Targets tab keeps the old method for today as well.
+
+The scale check on the Health Report compares the deficit NutriBoii counted
+with the one his weight shows, so it reads the same on either method. Once
+there are six weeks on the new one it says what `estimate_adjust_pct` his
+weight supports.
 
 - **Workouts and walking are added, not compared.** 10,000 steps and a gym
   session are two activities. The old rule took the larger and threw the other
@@ -211,8 +239,12 @@ changes as the day crosses each line -- the plan first, then break-even:
 | nothing eaten yet | the whole plan, "planned today" |
 | under the plan | plan less eaten, "left in plan", green |
 | past the plan | burn less eaten, "left before even", amber, and how far past the plan |
-| past the burn | eaten less burn, "over burn", red |
+| past the burn | one number, eaten less burn, "surplus", red; how far past the plan is behind the **?** |
 | no forecast yet | eaten so far, claiming nothing |
+
+"Eaten" is what counts: what was logged plus the adjustment for estimated
+meals, and the card says how much of it is the adjustment. Yesterday's strip
+and the day sheet say a surplus as a surplus, never as a negative deficit.
 
 Under it one bar carries the whole day at one scale: filled with **food**,
 with **eaten**, the **plan** and the **burn** all marked on it, so the gap

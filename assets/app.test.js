@@ -84,7 +84,9 @@ console.log('\n=== the cache stamp matches the assets it names ===');
   const root = path.join(__dirname, '..');
   const files = ['assets/styles.css', 'assets/config.js', 'assets/app.js'];
   const h = crypto.createHash('sha256');
-  files.forEach(f => h.update(fs.readFileSync(path.join(root, f))));
+  // LF only: a Windows checkout (core.autocrlf) has CRLF on disk, while the
+  // committed files, which the stamp is for, are LF.
+  files.forEach(f => h.update(fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n')));
   const want = h.digest('hex').slice(0, 8);
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   files.forEach(f => {
@@ -117,6 +119,56 @@ console.log('\n=== no live URL or token in any repo file ===');
     if (LIVE_TOKEN.test(txt)) hits.push(f + ' (token)');
   });
   eq('checked ' + files.length + ' files; none holds a live URL or token', hits, []);
+}
+
+/* ---- the adjustment for estimated meals: the sheet and the page agree ----
+ * api.gs writes EstAdjKcal and the Deficit; app.js works the same figure out
+ * again from the diary. If they parsed a line differently the page and the
+ * sheet would disagree about what he ate. Both functions are lifted from the
+ * shipped files and fed the same 20,000 random diaries: every source, no
+ * source, the old "(120)" and "(520 kcal)" brackets, macros or none, a time,
+ * the "fat over" line, and totals above and below what the lines add to. */
+console.log('\n=== the adjustment for estimated meals: api.gs and app.js agree ===');
+{
+  const gs = fs.readFileSync(path.join(__dirname, '..', 'sheet', 'api.gs'), 'utf8').replace(/\r\n/g, '\n');
+  const cut = (s, from, to) => { const a = s.indexOf(from), b = s.indexOf(to, a); if (a < 0 || b < 0) throw new Error('marker: ' + from); return s.slice(a, b); };
+  const sheet = new Function(cut(gs, 'var MEAL_TAIL', 'function mealLine(') +
+    cut(gs, 'var CHAIN_SHARE', '/** The adjustment as a read-back row') +
+    '\nreturn { split: mealSplit, kcal: mealAdjustKcal };')();
+  const page = new Function('function nf(n){return String(n);}\n' +
+    cut(src, 'var CHAIN_SHARE', 'function buildDays(') + '\nreturn { split: mealSplit, kcal: mealAdjustKcal };')();
+
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const pick = a => a[Math.floor(rnd() * a.length)];
+  const line = () => {
+    const k = Math.round(rnd() * 1200), src = pick(['label', 'chain', 'estimate', null, null]);
+    const mac = rnd() < 0.7 ? ', P' + Math.round(rnd() * 60) + ' F' + Math.round(rnd() * 70) + ' C' + Math.round(rnd() * 120) : '';
+    const time = rnd() < 0.2 ? '8:15 AM ' : '';
+    const old = rnd() < 0.1;
+    return { k, text: '- ' + time + pick(['chicken rice', 'home coffee', 'Sukiya bowl', 'kaya toast']) +
+      (old ? ' (' + k + ')' : ' (' + k + ' kcal' + mac + (src ? ', ' + src : '') + ')') };
+  };
+  let wrong = 0, first = null, adjusted = 0;
+  for (let i = 0; i < 20000; i++) {
+    const ls = Array.from({ length: Math.floor(rnd() * 6) }, line);
+    if (rnd() < 0.2) ls.splice(Math.floor(rnd() * (ls.length + 1)), 0, { k: 0, text: 'fat over from chicken rice + kaya toast' });
+    const notes = ls.map(l => l.text).join('\n');
+    const sum = ls.reduce((s, l) => s + l.k, 0);
+    const cal = rnd() < 0.1 ? null : sum + Math.round((rnd() - 0.4) * 400);
+    const pct = pick([15, 0, 20, 12.5, 50, Math.round(rnd() * 500) / 10]);
+    const a = sheet.kcal(pct, sheet.split(notes, cal)), b = page.kcal(pct, page.split(notes, cal));
+    if (a > 0) adjusted++;
+    if (a !== b) { wrong++; if (!first) first = { notes, cal, pct, sheet: a, page: b }; }
+  }
+  eq('20,000 random diaries, the same adjustment to the calorie', wrong ? first : 0, 0);
+  console.log("  (" + adjusted + " of them with an adjustment above 0)");
+  eq("...and most of them had one to agree on", adjusted > 10000, true);
+  // and by hand, so agreeing on a wrong answer cannot pass:
+  // 520 estimate + 300 no source + 125 unlined = 945; 600 chain; 15% x (945 + 200) = 171.75 -> 172
+  const oct4 = '- chicken rice (520 kcal, P30 F18 C60, estimate)\n- Sukiya bowl (600 kcal, P25 F20 C80, chain)\n' +
+    '- protein shake (255 kcal, P33 F5 C20, label)\n- kaya toast (300 kcal, P8 F12 C40)\nfat over from kaya toast';
+  eq('worked by hand: 172', [sheet.kcal(15, sheet.split(oct4, 1800)), page.kcal(15, page.split(oct4, 1800))], [172, 172]);
 }
 
 console.log('\n' + '='.repeat(46));

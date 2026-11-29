@@ -456,8 +456,83 @@ function activityFactor(targets) {
   return pct != null && pct >= 10 && pct <= 150 ? pct / 100 : 1;
 }
 
+/* --- the adjustment for estimated meals ---------------------------------
+ * Since 30 Nov 2026 the gap between the burn and what his weight does is put
+ * on the meals whose numbers are a guess, not on the activity. Each meal
+ * line ends with where its numbers came from:
+ *
+ *    label     a nutrition label, or made at home from known ingredients
+ *    chain     a chain that publishes its nutrition: a third of the adjustment
+ *    estimate  hawker, restaurant, cafe, bakery, takeaway, cooked by others
+ *
+ * and a line that does not say, or calories no line accounts for, count as
+ * estimate. The day's own EstAdjPct says which method it is on: blank is the
+ * old activity adjustment, which is how days before the switch stay exactly
+ * as they were. Today follows estimate_adjust_pct in the Targets tab.
+ *
+ *    added   = pct% x (estimate kcal + chain kcal / 3)
+ *    its fat = added / 9 (the hidden calories are cooking oil)
+ *    the activity counts in full
+ *
+ * The same rule as writeDerived() and mealSplit() in sheet/api.gs. */
+var CHAIN_SHARE = 1 / 3;
+function estimateAdjustPct(targets) {
+  return adjPctValue(targets ? targets.estimate_adjust_pct : null);
+}
+/** A percentage as typed, made safe; null when it cannot be one. 0.15 is
+ *  15: a cell formatted as a percentage holds 0.15 for "15%", and reading
+ *  that as 0.15% would add nothing. 0 is a real setting. Outside 0-50, null.
+ *  The same rule as adjPctValue() in sheet/api.gs. */
+function adjPctValue(v) {
+  var n = typeof v === 'number' ? v : num(v);
+  if (n == null || isNaN(n)) return null;
+  if (n > 0 && n < 1) n = Math.round(n * 1000) / 10;
+  return n >= 0 && n <= 50 ? n : null;
+}
+/** The same bracket as MEAL_TAIL in sheet/api.gs: "(520 kcal, P32 F18 C60,
+ *  estimate)"; before 31 Oct 2026 "(520 kcal)"; before the adjustment for
+ *  estimated meals, no source. */
+var MEAL_TAIL = /\s*\((\d+(?:\.\d+)?)\s*kcal((?:[,\s]*[PFC]\d+(?:\.\d+)?)*)(?:[,\s]+(label|chain|estimate))?\s*\)\s*$/i;
+/** One diary bullet taken apart, or null for a line that is not a meal. */
+function parseMealLine(line) {
+  var b = String(line).match(/^\s*[-•*]\s+(.*)$/);
+  if (!b) return null;
+  var body = b[1], out = { text: '', time: '', kcal: null, mac: {}, source: null };
+  var tail = body.match(MEAL_TAIL);
+  if (tail) {
+    out.kcal = Number(tail[1]);
+    body = body.slice(0, tail.index);
+    (tail[2].match(/[PFC]\d+(?:\.\d+)?/gi) || []).forEach(function (x) { out.mac[x.charAt(0).toUpperCase()] = Number(x.slice(1)); });
+    if (tail[3]) out.source = tail[3].toLowerCase();
+  }
+  var tm = body.match(/^(\d{1,2}:\d{2}\s*[AP]M)\s+/i);
+  if (tm) { out.time = tm[1]; body = body.slice(tm[0].length); }
+  out.text = body.trim();
+  return out;
+}
+/** A day's calories by where they came from. */
+function mealSplit(notes, cal) {
+  var out = { estimate: 0, chain: 0, label: 0 }, lined = 0;
+  String(notes == null ? '' : notes).split(/\r?\n/).forEach(function (l) {
+    var m = parseMealLine(l);
+    if (!m || m.kcal == null) return;
+    lined += m.kcal;
+    out[m.source || 'estimate'] += m.kcal;
+  });
+  if (cal != null && cal - lined > 0) out.estimate += cal - lined;
+  return out;
+}
+function mealAdjustKcal(pct, split) {
+  return Math.round(pct / 100 * (split.estimate + split.chain * CHAIN_SHARE));
+}
+/** "15%, chain meals 5%" */
+function adjustPctWords(pct) {
+  var pc = function (x) { return nf(x, x % 1 ? 1 : 0) + '%'; };
+  return pc(pct) + ', chain meals ' + pc(Math.round(pct * CHAIN_SHARE * 10) / 10);
+}
+
 function buildDays(rows, scans, targets, today, scale) {
-  var actK = activityFactor(targets);
+  var actK = activityFactor(targets), nowPct = estimateAdjustPct(targets);
   // The BMR a date had: the latest scan on or before it, the oldest for a day
   // before every scan. The same rule as scanBmrOn() in sheet/api.gs.
   var bmrScans = scans.filter(function (s) { return s.bmr != null; });
@@ -507,12 +582,34 @@ function buildDays(rows, scans, targets, today, scale) {
     // columns so the sheet reads sensibly on its own, but if a number is then
     // edited by hand the stored total goes stale — recomputing means the
     // dashboard is never wrong, whatever is sitting in those two cells.
+    // Which correction the day is on: today follows the Targets tab until
+    // midnight, a finished day keeps what its row says, and a row with none
+    // is on the activity adjustment. As writeDerived() in sheet/api.gs.
+    // Today falls back to its row when the Targets tab has no value: if the
+    // tab failed to load, today must not lose its adjustment and show the
+    // most generous numbers there are.
+    var rowPct = adjPctValue(r.estadjpct);
+    d.adjPct = date === today && nowPct != null ? nowPct : rowPct;
+    d.actK = d.adjPct != null ? 1 : actK;
+    // What was logged stays as logged; cal and fat become what COUNTS, so
+    // every total, average and chart downstream carries the adjustment.
+    d.calLogged = d.cal;
+    d.fatLogged = d.fat;
+    d.adjKcal = null; d.adjFat = null; d.split = null;
+    if (d.adjPct != null && d.cal != null) {
+      d.split = mealSplit(d.notes, d.cal);
+      d.adjKcal = mealAdjustKcal(d.adjPct, d.split);
+      d.adjFat = Math.round(d.adjKcal / 9 * 10) / 10;
+      d.cal = d.calLogged + d.adjKcal;
+      if (d.fat != null) d.fat = Math.round((d.fatLogged + d.adjFat) * 10) / 10;
+    }
+
     d.stepWeight = weightOn(date);
     var a = dayActivity(d.bmr, d.steps, d.exercise, d.exMin, d.workoutSteps, d.stepWeight);
     d.activityRaw  = a.total;                  // as the formula prices it
-    d.activity     = a.total * actK;
-    d.burnWorkouts = a.workouts * actK;
-    d.burnSteps    = a.steps * actK;
+    d.activity     = a.total * d.actK;
+    d.burnWorkouts = a.workouts * d.actK;
+    d.burnSteps    = a.steps * d.actK;
     // the same parts before the adjustment, for the breakdown a stranger can add up
     d.rawWorkouts  = a.workouts;
     d.rawSteps     = a.steps;
@@ -580,6 +677,7 @@ function voidDay(date) {
   return { date: date, logged: false, hasIntake: false, inProgress: false, countable: false,
            cal: null, protein: null, fat: null, carbs: null, steps: null,
            exercise: null, exMin: null, workoutSteps: null,
+           calLogged: null, fatLogged: null, adjPct: null, adjKcal: null, adjFat: null, split: null, actK: 1,
            deficit: null, tdee: null, dayType: null, gym: null, notes: null,
            activity: 0, burnWorkouts: 0, burnSteps: 0, outsideSteps: 0, legacyBurn: false,
            drivers: [], fatState: 'ok', proteinLow: false, proteinWarn: false, flagged: false };
@@ -608,7 +706,8 @@ function getDay(date) { return M.days[date] || voidDay(date); }
  *  null when the burn cannot be worked out. */
 function burnLines(d) {
   if (d.bmr == null || d.tdee == null) return null;
-  var k = activityFactor(M.targets), parts = [], burn;
+  // the day's own share: 1 on the adjustment for estimated meals
+  var k = d.actK == null ? activityFactor(M.targets) : d.actK, parts = [], burn;
   if (d.inProgress) {
     parts.push({ n: Math.round(d.bmr * dayFraction()), label: function () {
       return 'Resting so far (BMR ' + nf(Math.round(d.bmr)) + ' × ' + Math.round(dayFraction() * 100) + '% of the day)';
@@ -655,13 +754,27 @@ function burnLines(d) {
   return lines;
 }
 
-/** What the Adjustment is, behind its (i). */
+/** What the Adjustment is, behind its (i). Only days from before the
+ *  adjustment for estimated meals have one. */
 function adjustmentNote() {
   var pct = Math.round(activityFactor(M.targets) * 100);
-  return 'Workouts and steps are counted at ' + pct + '%. Your weight over the past weeks moved less than the full ' +
-    'figures said it should, so they are scaled to what your weight supports. The BMR is measured and is never ' +
-    'adjusted. The figure is activity_factor_pct in the Targets tab; the Health Report says what your weight ' +
-    'supports now, so change it when that moves.';
+  return 'Workouts and steps are counted at ' + pct + '% on this day. Your weight moved less than the full ' +
+    'figures said it should, so the activity was scaled to what your weight supported. Days since the adjustment ' +
+    'for estimated meals began count the activity in full and correct the food instead. The BMR is measured and ' +
+    'is never adjusted. The figure is activity_factor_pct in the Targets tab.';
+}
+
+/** What the adjustment for estimated meals is, behind its (i). */
+function estimateNote(d) {
+  var s = d.split || { estimate: 0, chain: 0 };
+  return 'Meals whose numbers are an estimate (hawker, restaurant, cafe, takeaway, cooked by someone else) are ' +
+    'counted ' + nf(d.adjPct, d.adjPct % 1 ? 1 : 0) + '% higher, and meals from chains that publish their nutrition ' +
+    'a third of that. Meals from a label or made at home are counted as logged. ' +
+    (d.inProgress ? 'So far today' : 'This day') + ': ' + nf(s.estimate) +
+    ' kcal of estimates' + (s.chain ? ' and ' + nf(s.chain) + ' of chain meals' : '') + ' add ' + nf(d.adjKcal) +
+    ' kcal, and ' + nf(d.adjFat, d.adjFat % 1 ? 1 : 0) + ' g of fat (the extra is counted as cooking oil). ' +
+    'Your weight set the figure: over 31 Aug to 28 Nov it showed about 190 kcal a day more eaten than logged. ' +
+    'It is estimate_adjust_pct in the Targets tab, and the Health Report says when your weight wants it changed.';
 }
 
 /** The breakdown as day-sheet rows, under its own heading. */
@@ -676,13 +789,13 @@ function burnBreakdown(d) {
     }).join('');
 }
 
-/** The (i) beside Adjustment, and the note it opens. */
-function infoButton() {
+/** An (i) and the note it opens: by default the Adjustment's. */
+function infoButton(label) {
   return '<button type="button" class="info" data-act="adjInfo" aria-expanded="false" ' +
-    'aria-label="What the adjustment is"><i aria-hidden="true"></i></button>';
+    'aria-label="' + esc(label || 'What the adjustment is') + '"><i aria-hidden="true"></i></button>';
 }
-function infoNote(cls) {
-  return '<div class="' + cls + ' adj-note" hidden>' + esc(adjustmentNote()) + '</div>';
+function infoNote(cls, text) {
+  return '<div class="' + cls + ' adj-note" hidden>' + esc(text || adjustmentNote()) + '</div>';
 }
 function toggleAdjInfo(btn) {
   var row = btn.closest('.row, .hp-row');
@@ -750,7 +863,10 @@ function expectedBurn(d) {
   for (var i = 1; i <= 14; i++) {
     var p = M.days[addDays(d.date, -i)];
     if (p && p.countable && p.tdee != null && p.bmr != null && (p.steps != null || p.exercise != null)) {
-      vals.push(p.tdee - p.bmr);            // that day's activity, above resting
+      // that day's activity above resting, counted the way TODAY counts it:
+      // in the first weeks after the switch the usual days are still on 62%,
+      // and their scaled activity would forecast today's full one too low
+      vals.push((p.activityRaw || 0) * (d.actK == null ? 1 : d.actK));
     }
   }
   var soFar = d.tdee != null ? d.tdee - d.bmr : 0;
@@ -1157,9 +1273,11 @@ function dayTip(d) {
   } else {
     s += '<br>' + (d.cal == null ? '<em>no food logged</em>' : nf(d.cal) + ' kcal');
     if (target != null) s += ' <em>· target ' + nf(target) + '</em>';
-    if (d.deficit != null) s += '<br>' + signed(d.deficit) + ' kcal ' + (d.deficit >= 0 ? 'deficit' : 'surplus') +
+    // a surplus is a surplus of 613, never "-613 kcal surplus"
+    if (d.deficit != null) s += '<br>' + (d.deficit >= 0 ? signed(d.deficit) + ' kcal deficit' : nf(-d.deficit) + ' kcal surplus') +
       (d.tdee != null ? ' <em>· burned ' + nf(d.tdee) + '</em>' : '');
   }
+  if (d.adjKcal) s += '<br><em>incl. +' + nf(d.adjKcal) + ' kcal for estimated meals</em>';
   if (d.protein != null) s += '<br>P ' + nf(d.protein) + 'g' +
     (d.proteinWarn ? ' <span class="w">short</span>' : d.proteinLow ? ' <em>so far</em>' : '');
   if (d.fat != null) s += ' &nbsp;F ' + nf(d.fat) + 'g' +
@@ -1265,7 +1383,7 @@ function renderToday() {
 
   h += '<div class="today-col">' + (d.notes
     ? '<div class="sec"><div class="sec-head"><h2>Meals</h2><span class="lbl">kcal</span></div>' +
-      mealsHtml(d.notes) + diaryCheckLine(d) + '</div>'
+      mealsHtml(d.notes, d) + diaryCheckLine(d) + '</div>'
     : '') + '</div></div>';
   host.innerHTML = h;
   paintHero(host);
@@ -1274,23 +1392,24 @@ function renderToday() {
 /** The day's meals as rows: the food and its calories, then P, F and C. Lines
  *  written before 31 Oct 2026 carry calories only and show no macros. Anything
  *  that is not a meal bullet (the "fat over from ..." line) stays as a line. */
-function mealsHtml(notes) {
+function mealsHtml(notes, d) {
   var lines = String(notes == null ? '' : notes).split(/\r?\n/).filter(function (x) { return x.trim(); });
   var rows = '', extra = '';
+  var pct = d && d.adjPct != null ? d.adjPct : null;
+  var pc = function (x) { return nf(x, x % 1 ? 1 : 0) + '%'; };
   lines.forEach(function (l) {
-    var b = l.match(/^\s*[-•*]\s*(.*)$/);
-    if (!b) { extra += '<div class="meal-line">' + esc(l) + '</div>'; return; }
-    var body = b[1], time = '', tail = body.match(/\s*\((\d+(?:\.\d+)?)\s*kcal((?:[,\s]*[PFC]\d+(?:\.\d+)?)*)\s*\)\s*$/i);
-    var kcal = null, mac = {};
-    if (tail) {
-      kcal = Number(tail[1]);
-      body = body.slice(0, tail.index);
-      (tail[2].match(/[PFC]\d+(?:\.\d+)?/gi) || []).forEach(function (x) { mac[x.charAt(0).toUpperCase()] = Number(x.slice(1)); });
+    var m = parseMealLine(l);
+    if (!m) { extra += '<div class="meal-line">' + esc(l) + '</div>'; return; }
+    var kcal = m.kcal, mac = m.mac, time = m.time;
+    // where the numbers came from, and on the new method what that adds: a
+    // line that does not say is counted as an estimate, so it says so
+    var src = m.source || (pct != null && kcal != null ? 'estimate' : null);
+    if (src && pct != null && src !== 'label') {
+      src += ' +' + pc(src === 'chain' ? Math.round(pct * CHAIN_SHARE * 10) / 10 : pct);
     }
-    var tm = body.match(/^(\d{1,2}:\d{2}\s*[AP]M)\s+/i);
-    if (tm) { time = tm[1]; body = body.slice(tm[0].length); }
+    var sub = [time, src].filter(Boolean).join(' · ');
     var has = mac.P != null || mac.F != null || mac.C != null;
-    rows += '<div class="meal"><div class="meal-n">' + esc(body.trim()) + (time ? '<small>' + esc(time) + '</small>' : '') + '</div>' +
+    rows += '<div class="meal"><div class="meal-n">' + esc(m.text) + (sub ? '<small>' + esc(sub) + '</small>' : '') + '</div>' +
       '<div class="meal-k">' + (kcal == null ? '—' : nf(kcal)) + '</div>' +
       (has ? '<div class="meal-m"><span>P <b>' + (mac.P == null ? '—' : nf(mac.P)) + '</b></span><span>F <b>' +
         (mac.F == null ? '—' : nf(mac.F)) + '</b></span><span>C <b>' + (mac.C == null ? '—' : nf(mac.C)) + '</b></span></div>' : '') +
@@ -1319,13 +1438,17 @@ function lastDayStrip(t) {
   var p = M.days[date], goal = deficitGoal(p, t), target = calorieTarget(p, t);
   var cls = p.deficit == null ? '' : p.deficit < 0 ? 'bad' : goal == null || p.deficit >= goal ? 'good' : 'caution';
   var bits = [];
-  if (p.cal != null) bits.push(nf(p.cal) + ' eaten');
+  if (p.cal != null) bits.push(nf(p.cal) + ' eaten' + (p.adjKcal ? ' (incl. +' + nf(p.adjKcal) + ' for estimates)' : ''));
   if (p.tdee != null) bits.push(nf(p.tdee) + ' burned');
   if (target != null) bits.push('target ' + nf(target));
   if (goal != null) bits.push('goal ' + signed(goal));
+  // a surplus is said as one, never as a negative deficit
+  var big = p.deficit == null ? signed(p.deficit) + '<span class="u">kcal</span>'
+    : p.deficit < 0 ? nf(-p.deficit) + '<span class="u">kcal surplus</span>'
+    : signed(p.deficit) + '<span class="u">kcal deficit</span>';
   return '<div class="lastday" data-day="' + date + '" tabindex="0" role="button">' +
     '<span class="lbl">' + esc(relDay(date)) + (dayTypeName(p) ? ' \u00b7 ' + esc(dayTypeName(p)) : '') + ' \u00b7 done</span>' +
-    '<b class="' + cls + '">' + signed(p.deficit) + '<span class="u">kcal</span></b>' +
+    '<b class="' + cls + '">' + big + '</b>' +
     '<span class="sub">' + esc(bits.join(' \u00b7 ')) + '</span></div>';
 }
 
@@ -1351,11 +1474,14 @@ function heroClock() {
  *      before eating      the whole plan        "planned today"
  *      under the plan     plan - eaten          "left in plan"       green
  *      past the plan      burn - eaten          "left before even"   amber
- *      past the burn      eaten - burn          "over burn"          red
+ *      past the burn      eaten - burn          "surplus"            red
  *
  *  Past the plan it also says how far past, because "45 left before even" on
  *  its own reads like permission to eat 45 more, when the plan said stop at
- *  1,672 — and how far past the plan is the number he asks for.
+ *  1,672 — and how far past the plan is the number he asks for. Past the burn
+ *  there is one number, the surplus: two red numbers side by side ("+380 past
+ *  plan", "160 over burn") made him work out which one mattered. How far past
+ *  the plan is still in the "?" panel.
  */
 function heroHead(d, t) {
   var plan = calorieTarget(d, t), burn = expectedBurn(d);
@@ -1367,7 +1493,7 @@ function heroHead(d, t) {
   if (eaten <= plan) return { value: plan - eaten, caption: 'left in plan', cls: 'good', past: null };
   var past = Math.round(eaten - plan);
   if (eaten <= burn) return { value: burn - eaten, caption: 'left before even', cls: 'caution', past: past };
-  return { value: eaten - burn, caption: 'over burn', cls: 'bad', past: past };
+  return { value: eaten - burn, caption: 'surplus', cls: 'bad', past: null };
 }
 
 /** The arithmetic, for the panel behind the "?". Everything the headline and
@@ -1386,8 +1512,17 @@ function heroDetails(d, t) {
       rows.push([label, l.value, l.kind]);
     });
   };
-  if (burn == null || plan == null) {
+  // what was eaten: on the adjustment for estimated meals, what was logged
+  // first, then what the estimates add, then what counts
+  var eatenRows = function () {
+    if (d.adjKcal) {
+      rows.push(['logged', nf(d.calLogged)]);
+      rows.push(['adjustment for estimated meals', '+' + nf(d.adjKcal), 'eadj']);
+    }
     rows.push(['eaten', nf(eaten)]);
+  };
+  if (burn == null || plan == null) {
+    eatenRows();
     soFar();
     if (d.bmr != null) rows.push(['BMR floor', nf(Math.round(d.bmr))]);
     rows.push(['forecast burn', 'needs 3 days']);
@@ -1399,11 +1534,12 @@ function heroDetails(d, t) {
   rows.push([pct + '% of burn', nf(share)]);
   if (d.bmr != null) rows.push(['BMR floor', nf(Math.round(d.bmr))]);
   rows.push(['plan', nf(plan) + (share < plan ? ' \u00b7 floored' : '')]);
-  rows.push(['eaten', nf(eaten)]);
+  eatenRows();
   soFar();
   if (eaten > plan) rows.push(['past plan', '+' + nf(Math.round(eaten - plan))]);
   var def = Math.round(burn - eaten);
-  rows.push(['deficit \u00b7 burn less eaten', (def >= 0 ? '+' : '\u2212') + nf(Math.abs(def))]);
+  rows.push(def >= 0 ? ['deficit \u00b7 burn less eaten', '+' + nf(def)]
+                     : ['surplus \u00b7 eaten less burn', '+' + nf(-def)]);
   rows.push(['goal \u00b7 burn less plan', '+' + nf(Math.round(burn - plan))]);
   return rows;
 }
@@ -1447,6 +1583,7 @@ function heroMacros(d, t) {
     : d.fatState === 'over' ? nf(d.fatOverBy) + ' g over the ' + nf(ceil) + ' g limit' + (drivers ? ' — driven by: ' + drivers : ' — no contributing foods named in the note') + '.'
     : d.fatState === 'caution' ? nf(d.fatOverBy) + ' g over the ' + nf(ceil) + ' g limit, still under ' + nf(red) + ' g' + (drivers ? ' — from: ' + drivers : '') + '.'
     : nf(ceil - d.fat) + ' g left before the limit.';
+  if (d.adjFat) fWords += ' Includes ' + nf(d.adjFat, d.adjFat % 1 ? 1 : 0) + ' g for estimated meals.';
   out += heroMacroRow('Fat', d.fat, ' / ' + nf(ceil) + ' g', fMax, fTone,
     red > ceil ? [[ceil, false], [red, true]] : [[ceil, false]], fWords, !fTone);
 
@@ -1480,7 +1617,7 @@ function heroProgress(d, t) {
     var cap = Math.max(burn - plan, 0), over = eaten > burn;
     tanks += heroTank('t2', cap > 0 ? clamp((eaten - plan) / cap * 100, 0, 100) : 0, 'Burn',
       (d.inProgress ? '~' : '') + nf(burn), nf(clamp(eaten - plan, 0, cap)) + ' of ' + nf(cap));
-    tanks += heroTank('t3', over ? 100 : 0, 'Over', null, over ? '+' + nf(Math.round(eaten - burn)) : '0', over ? 'bad' : '');
+    tanks += heroTank('t3', over ? 100 : 0, 'Surplus', null, over ? '+' + nf(Math.round(eaten - burn)) : '0', over ? 'bad' : '');
   }
 
   var note = '';
@@ -1507,7 +1644,8 @@ function heroProgress(d, t) {
         (head.past == null ? '' :
           '<div class="hero-aside ' + head.cls + '"><b>+' + nf(head.past) + '</b><span>past plan</span></div>') +
       '</div>' +
-      '<div class="hero-eaten"><span>Eaten<b>' + nf(eaten) + '</b></span><span>kcal</span></div>' +
+      '<div class="hero-eaten"><span>Eaten<b>' + nf(eaten) + '</b></span><span>' +
+        (d.adjKcal ? 'incl. +' + nf(d.adjKcal) + ' for estimates' : 'kcal') + '</span></div>' +
       '<div class="tanks">' + tanks + '</div>' +
     '</div>' +
     (macros ? '<div class="hero-right">' + macros + '</div>' : '') +
@@ -1520,9 +1658,11 @@ function heroProgress(d, t) {
     '</div>' +
     '<div class="hero-panel' + (heroOpen ? ' open' : '') + '" id="heroWhy">' +
       '<div class="hp-in">' + details.map(function (r) {
+        var info = r[2] === 'adj' ? [infoButton(), infoNote('hp-note')]
+                 : r[2] === 'eadj' ? [infoButton('What the adjustment for estimated meals is'), infoNote('hp-note', estimateNote(d))]
+                 : ['', ''];
         return '<div class="hp-row' + (r[2] ? ' burn-' + r[2] : '') + '"><span>' + esc(r[0]) +
-          (r[2] === 'adj' ? infoButton() : '') + '</span><b>' + esc(r[1]) + '</b></div>' +
-          (r[2] === 'adj' ? infoNote('hp-note') : '');
+          info[0] + '</span><b>' + esc(r[1]) + '</b></div>' + info[1];
       }).join('') + '</div>' +
     '</div>' +
   '</div>';
@@ -1611,20 +1751,22 @@ function paintHero(root) {
  *  a different thing), and small rounding is ignored.
  */
 function diaryCheck(d) {
-  if (!d || d.cal == null || !d.notes) return null;
+  // what was LOGGED: the adjustment for estimated meals is never in the diary
+  var cal = d && d.calLogged !== undefined ? d.calLogged : d && d.cal;
+  if (!d || cal == null || !d.notes) return null;
   var lines = String(d.notes).split(/\r?\n/), sum = 0, bullets = 0, unpriced = 0;
   for (var i = 0; i < lines.length; i++) {
-    if (!/^\s*[-\u2022*]\s/.test(lines[i])) continue;
+    // "(520 kcal)", since 31 Oct 2026 "(520 kcal, P32 F18 C60)", and with a
+    // source since the adjustment for estimated meals: MEAL_TAIL, as in api.gs
+    var m = parseMealLine(lines[i]);
+    if (!m) continue;
     bullets++;
-    // "(520 kcal)", or since 31 Oct 2026 "(520 kcal, P32 F18 C60)": the same
-    // bracket as MEAL_TAIL in sheet/api.gs.
-    var m = lines[i].match(/\((\d+(?:\.\d+)?)\s*kcal(?:[,\s]*[PFC]\d+(?:\.\d+)?)*\s*\)\s*$/i);
-    if (m) sum += Number(m[1]); else unpriced++;
+    if (m.kcal != null) sum += m.kcal; else unpriced++;
   }
   if (!bullets || unpriced) return null;
-  var diff = Math.round(d.cal - sum);
+  var diff = Math.round(cal - sum);
   if (Math.abs(diff) <= 5) return null;      // rounding, not a real gap
-  return { diff: diff, sum: Math.round(sum), total: Math.round(d.cal), meals: bullets };
+  return { diff: diff, sum: Math.round(sum), total: Math.round(cal), meals: bullets };
 }
 
 /** Said plainly, with what to do about it. */
@@ -1685,17 +1827,36 @@ function rollingCell(r) {
     '</span></div>';
 }
 
-/* The burn formula is an estimate of an INPUT; weight is a measured OUTCOME.
- * Over enough days, energy balance says:
+/* NutriBoii's numbers are estimates of the INPUTS; weight is a measured
+ * OUTCOME. Over enough days, energy balance says:
  *
- *     burn = average intake - (weight trend kg/day x 7,700)
+ *     the real daily deficit = - (weight trend kg/day x 7,700)
+ *
+ * and that is set against the deficit NutriBoii counted over the same days.
+ * If NutriBoii counted more deficit than his weight shows, it has been too
+ * generous, and following it gains fat: that is the failure this cell exists
+ * to catch. The comparison is of deficits, not burns, so it holds across the
+ * switch from the activity adjustment to the adjustment for estimated meals:
+ * each day's deficit is on its own method, and both were set from his weight.
  *
  * The trend is a least-squares fit through every clean morning weigh-in, not
  * first-minus-last, and the range comes from how much his weigh-ins scatter
  * around it (about 0.3 kg day to day). Below six weeks that range is too wide
- * to judge the formula by; the cell says so rather than pretending. */
+ * to judge by; the cell says so rather than pretending. */
 var SCALE_KCAL_PER_KG = 7700;
 var SCALE_MIN_DAYS = 42;          // below this the 95% range is roughly +/-100 or worse
+
+/** Weight against time: the slope in kg a day and its standard error. */
+function weightTrend(pts, start) {
+  var x0 = parseYMD(start), xs = pts.map(function (w) { return (parseYMD(w.date) - x0) / 86400000; });
+  var ys = pts.map(function (w) { return w.kg; });
+  var n = xs.length, mx = mean(xs), my = mean(ys), sxx = 0, sxy = 0;
+  for (var i = 0; i < n; i++) { sxx += (xs[i] - mx) * (xs[i] - mx); sxy += (xs[i] - mx) * (ys[i] - my); }
+  if (!sxx) return null;
+  var slope = sxy / sxx, ss = 0;
+  for (var j = 0; j < n; j++) { var e = ys[j] - (my + slope * (xs[j] - mx)); ss += e * e; }
+  return { slope: slope, se: Math.sqrt(ss / Math.max(1, n - 2)) / Math.sqrt(sxx) };
+}
 
 function scaleCheck() {
   var weighIns = cleanMorningWeights(M.scale || []);
@@ -1714,67 +1875,106 @@ function scaleCheck() {
   var fed = calendarRange(start, end).map(getDay).filter(function (d) { return d.countable; });
   var pts = weighIns.filter(function (w) { return w.date >= start && w.date <= end; });
   if (fed.length < 14 || pts.length < 10) return { state: 'none', n: pts.length, fed: fed.length };
+  var tr = weightTrend(pts, start);
+  if (!tr) return { state: 'none', n: pts.length };
 
-  var x0 = parseYMD(start), xs = pts.map(function (w) { return (parseYMD(w.date) - x0) / 86400000; });
-  var ys = pts.map(function (w) { return w.kg; });
-  var n = xs.length, mx = mean(xs), my = mean(ys), sxx = 0, sxy = 0;
-  for (var i = 0; i < n; i++) { sxx += (xs[i] - mx) * (xs[i] - mx); sxy += (xs[i] - mx) * (ys[i] - my); }
-  if (!sxx) return { state: 'none', n: n };
-  var slope = sxy / sxx, ss = 0;
-  for (var j = 0; j < n; j++) { var e = ys[j] - (my + slope * (xs[j] - mx)); ss += e * e; }
-  var se = Math.sqrt(ss / Math.max(1, n - 2)) / Math.sqrt(sxx);
+  var span = Math.round((parseYMD(end) - parseYMD(start)) / 86400000) + 1;
+  var withBurn = fed.filter(function (d) { return d.tdee != null && d.bmr != null && d.deficit != null; });
+  var counted = mean(withBurn.map(function (d) { return d.deficit; }));
+  var logged = mean(fed.map(function (d) { return d.calLogged != null ? d.calLogged : d.cal; }));
 
-  var intake = mean(fed.map(function (d) { return d.cal; }));
-  var model = mean(fed.filter(function (d) { return d.tdee != null; }).map(function (d) { return d.tdee; }));
-  var span = Math.round((parseYMD(end) - x0) / 86400000) + 1;
-  // What share of the formula's activity his weight supports: the burn the
-  // weight implies, less the BMR, over the activity as the formula priced it.
-  var withBurn = fed.filter(function (d) { return d.tdee != null && d.bmr != null; });
+  // The old method's question: what share of the activity his weight
+  // supports, on what was logged. Only asked while that method is in force.
   var rawAct = withBurn.length ? mean(withBurn.map(function (d) { return d.activityRaw || 0; })) : 0;
-  var impliedAct = withBurn.length ? (intake - slope * SCALE_KCAL_PER_KG) - mean(withBurn.map(function (d) { return d.bmr; })) : 0;
+  var impliedAct = withBurn.length ? (logged - tr.slope * SCALE_KCAL_PER_KG) - mean(withBurn.map(function (d) { return d.bmr; })) : 0;
   var fits = rawAct > 0 ? Math.round(Math.max(10, Math.min(150, impliedAct / rawAct * 100))) : null;
+
+  // The new method's question, from its own days only (they carry the meal
+  // split): with the activity counted in full, how much was eaten that the
+  // log does not show, as a share of the estimated meals.
+  var newDays = withBurn.filter(function (d) { return d.adjPct != null && d.split; });
+  var est = { days: newDays.length, span: 0, pct: null, range: null };
+  if (newDays.length) {
+    est.span = Math.round((parseYMD(end) - parseYMD(newDays[0].date)) / 86400000) + 1;
+    var nPts = pts.filter(function (w) { return w.date >= newDays[0].date; });
+    var nTr = est.span >= SCALE_MIN_DAYS && nPts.length >= 10 ? weightTrend(nPts, newDays[0].date) : null;
+    var weighted = mean(newDays.map(function (d) { return d.split.estimate + d.split.chain * CHAIN_SHARE; }));
+    if (nTr && weighted > 0) {
+      var full = mean(newDays.map(function (d) { return d.bmr + (d.activityRaw || 0); }));
+      var ate = mean(newDays.map(function (d) { return d.calLogged; }));
+      var unlogged = full + nTr.slope * SCALE_KCAL_PER_KG - ate;
+      est.pct = Math.round(clamp(unlogged / weighted * 100, 0, 50));
+      est.range = 1.96 * nTr.se * SCALE_KCAL_PER_KG / weighted * 100;
+    }
+  }
   return {
-    fits: fits, inUse: Math.round(activityFactor(M.targets) * 100),
     state: span >= SCALE_MIN_DAYS ? 'ok' : 'early',
-    implied: intake - slope * SCALE_KCAL_PER_KG,
-    band: 1.96 * se * SCALE_KCAL_PER_KG,
-    model: model, intake: intake, slope: slope,
-    days: fed.length, weighIns: n, span: span, start: start, end: end,
+    weightDeficit: -tr.slope * SCALE_KCAL_PER_KG,
+    counted: counted,
+    band: 1.96 * tr.se * SCALE_KCAL_PER_KG,
+    slope: tr.slope, logged: logged,
+    // what the old cell showed, kept for the calibration tools
+    implied: logged - tr.slope * SCALE_KCAL_PER_KG,
+    fits: fits, inUse: Math.round(activityFactor(M.targets) * 100),
+    estPct: estimateAdjustPct(M.targets), est: est,
+    oldDays: withBurn.length - newDays.length,
+    days: fed.length, weighIns: pts.length, span: span, start: start, end: end,
     stopped: end < addDays(M.today, -STALE_WEIGH_DAYS)
   };
 }
 
+/** "a deficit of 154" / "a surplus of 80" */
+function balanceWords(v) {
+  v = Math.round(v);
+  return v >= 0 ? 'a deficit of ' + nf(v) : 'a surplus of ' + nf(-v);
+}
+
 function scaleCheckCell(c) {
-  var lbl = '<span class="lbl">Your weight says your burn is</span>';
+  var lbl = '<span class="lbl">Your weight says</span>';
   if (c.state === 'none') {
-    return '<div class="cell">' + lbl + '<span class="big none">\u2014</span>' +
+    return '<div class="cell">' + lbl + '<span class="big none">—</span>' +
       '<span class="sub">Needs at least 10 morning weigh-ins and 14 logged days. ' +
       nf(c.n || 0) + ' clean weigh-in' + (c.n === 1 ? '' : 's') + ' so far.</span></div>';
   }
-  var gap = Math.round(c.model - c.implied), within = Math.abs(gap) <= c.band;
+  // positive: NutriBoii counted more deficit than the weight shows, which is
+  // the direction that gains fat
+  var gap = Math.round(c.counted - c.weightDeficit), within = Math.abs(gap) <= c.band;
   var verdict;
   if (c.state === 'early') {
-    verdict = 'Too early to judge the formula: ' + c.span + ' of ' + SCALE_MIN_DAYS +
-      ' days, so the range is still wide. ';
+    verdict = 'Too early to judge: ' + c.span + ' of ' + SCALE_MIN_DAYS + ' days, so the range is still wide. ';
+  } else if (within) {
+    verdict = 'Inside the range: NutriBoii’s numbers stand. ';
   } else {
-    verdict = within ? 'Inside the range: the formula stands. '
-                     : 'Outside the range: the formula is running ' + (gap > 0 ? 'HIGH' : 'LOW') + '. ';
+    verdict = 'Outside the range: NutriBoii is ' + (gap > 0 ? 'too generous' : 'too strict') + ' by ' +
+      nf(Math.abs(gap)) + ' kcal a day' + (gap > 0 ? ', so following it gains fat' : '') + '. ';
   }
+  var wd = Math.round(c.weightDeficit);
   return '<div class="cell">' + lbl +
-    '<span class="big' + (c.state === 'ok' && !within ? ' caution' : '') + '">' + nf(Math.round(c.implied)) +
-      '<span class="u">\u00b1 ' + nf(Math.round(c.band)) + ' kcal/day</span></span>' +
-    '<span class="sub">' + verdict + 'NutriBoii\u2019s burn averaged ' + nf(Math.round(c.model)) +
-      ' over the same ' + c.days + ' days (' + (gap >= 0 ? '+' : '\u2212') + nf(Math.abs(gap)) + '). From ' +
-      c.weighIns + ' morning weigh-ins, ' + fmtDay(c.start, { weekday: undefined, day: 'numeric', month: 'short' }) +
-      ' to ' + fmtDay(c.end, { weekday: undefined, day: 'numeric', month: 'short' }) + '.' +
+    '<span class="big' + (c.state === 'ok' && !within ? (gap > 0 ? ' bad' : ' caution') : '') + '">' + nf(Math.abs(wd)) +
+      '<span class="u">kcal/day ' + (wd >= 0 ? 'deficit' : 'surplus') + ' ± ' + nf(Math.round(c.band)) + '</span></span>' +
+    '<span class="sub">' + verdict + 'NutriBoii counted ' + balanceWords(c.counted) + ' a day over the same ' +
+      c.days + ' days. From ' + c.weighIns + ' morning weigh-ins, ' +
+      fmtDay(c.start, { weekday: undefined, day: 'numeric', month: 'short' }) + ' to ' +
+      fmtDay(c.end, { weekday: undefined, day: 'numeric', month: 'short' }) + '.' +
       (c.stopped ? ' No weigh-in has arrived since, so it stops there.' : '') +
       calibrationNote(c, within) + '</span></div>';
 }
 
-/** What the activity share is, and what his weight says it should be. Only
- *  once there are six weeks behind it: before that the range is too wide to
- *  set anything by. */
+/** What the correction is, and what his weight says it should be. Only once
+ *  there are six weeks behind it: before that the range is too wide to set
+ *  anything by. */
 function calibrationNote(c, within) {
+  if (c.estPct != null) {
+    var out = ' Estimated meals are counted ' + adjustPctWords(c.estPct) + ' higher (estimate_adjust_pct in the Targets tab).';
+    if (c.oldDays) out += ' ' + c.oldDays + ' of these days are from before that, with activity counted at ' + c.inUse + '%.';
+    var e = c.est;
+    if (e.pct == null) {
+      return out + ' What your weight supports for it needs ' + SCALE_MIN_DAYS + ' days on this method' +
+        (e.days ? ': ' + e.span + ' so far.' : '; it starts with the first.');
+    }
+    if (Math.abs(e.pct - c.estPct) <= Math.max(2, e.range)) return out + ' Your weight agrees with that.';
+    return out + ' To match your weight, set estimate_adjust_pct to <b>' + e.pct + '</b> (now ' + c.estPct + ').';
+  }
   var using = c.inUse !== 100 ? ' Activity is counted at ' + c.inUse + '% (activity_factor_pct in the Targets tab).' : '';
   if (c.state !== 'ok' || c.fits == null) return using;
   if (within) return using + (c.inUse !== 100 ? ' Your weight agrees with that.' : '');
@@ -2296,20 +2496,30 @@ function openDay(date) {
   } else {
     var target = calorieTarget(d, M.targets);
     h += '<div class="rows"><h3>Energy' + (d.inProgress ? ' · so far' : '') + '</h3>' +
-      row('Calories', d.cal, 'kcal') +
+      // on the adjustment for estimated meals: what was logged, what the
+      // estimates add, and what counts
+      (d.adjKcal
+        ? row('Logged', d.calLogged, 'kcal') +
+          '<div class="row"><span>Adjustment for estimated meals' +
+            infoButton('What the adjustment for estimated meals is') + '</span><b>+' + nf(d.adjKcal) + ' kcal</b></div>' +
+          infoNote('row-note', estimateNote(d)) +
+          row('Eaten', d.cal, 'kcal')
+        : row('Calories', d.cal, 'kcal')) +
       (d.inProgress
         ? row('Calorie target', target == null ? null : '~' + nf(target) + ' kcal, estimated', '') +
           row('Burned (TDEE)', 'day still open', '') + row('Deficit', 'day still open', '')
         : row('Calorie target', target, 'kcal') +
           row('Burned (TDEE)', d.tdee, 'kcal') +
           // signed, like everywhere else: a bare "232" reads as a quantity,
-          // not as a day that came out ahead
-          row('Deficit', d.deficit == null ? null : signed(d.deficit) + ' kcal', '',
-              d.deficit != null && d.deficit < 0)) +
+          // not as a day that came out ahead. A surplus is said as one.
+          (d.deficit != null && d.deficit < 0
+            ? row('Surplus', '+' + nf(-d.deficit) + ' kcal', '', true)
+            : row('Deficit', d.deficit == null ? null : signed(d.deficit) + ' kcal', ''))) +
       row('BMR', d.bmr, 'kcal') +
       '<h3>Macros</h3>' +
       row('Protein', d.protein, 'g', d.proteinWarn) +
-      row('Fat', d.fat, 'g', d.fatState === 'over', d.fatState === 'caution') +
+      row('Fat', d.adjFat ? nf(d.fat, d.fat % 1 ? 1 : 0) + ' g (' + nf(d.fatLogged) + ' logged + ' + nf(d.adjFat, d.adjFat % 1 ? 1 : 0) +
+          ' for estimated meals)' : d.fat, 'g', d.fatState === 'over', d.fatState === 'caution') +
       row('Carbs', d.carbs, 'g') +
       '<h3>Activity</h3>' +
       row('Steps', d.steps, '') +

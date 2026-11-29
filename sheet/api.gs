@@ -172,11 +172,16 @@ var DAILY_MAP = {
   workoutsteps: [16, true]
 };
 
-/* The Daily Log is 16 columns: Date ... Notes, then ExerciseMin and
- * WorkoutSteps, added when the burn stopped guessing at workout length. */
-var DAILY_COLS_N = 16;
+/* The Daily Log is 18 columns: Date ... Notes, then ExerciseMin and
+ * WorkoutSteps, added when the burn stopped guessing at workout length, then
+ * EstAdjPct and EstAdjKcal, added when the correction moved from the activity
+ * to the estimated meals (see "the adjustment for estimated meals" below).
+ * Neither of the last two can be set through the API: both are written by
+ * writeDerived(). */
+var DAILY_COLS_N = 18;
 var DAILY_RENAMES = { 3: ['Calories', 'Cal_Eaten'], 11: ['TDEE_Target', 'TDEE'] };
-var DAILY_ADDED   = { 15: 'ExerciseMin', 16: 'WorkoutSteps' };
+var DAILY_ADDED   = { 15: 'ExerciseMin', 16: 'WorkoutSteps', 17: 'EstAdjPct', 18: 'EstAdjKcal' };
+var EST_PCT_COL = 17, EST_KCAL_COL = 18;
 
 /** Bring an older Daily Log up to date in place: rename two headers, and add
  *  the two new columns if the sheet is not wide enough for them (setup trims
@@ -226,6 +231,8 @@ function logDay(p) {
                                ' (got "' + p.daytype + '").');
       p.daytype = dt;
     }
+    // A bad source refuses before anything is written, not halfway through.
+    mealSourceParam(p);
 
     var res = upsert(sh, DAILY_MAP, DAILY_COLS_N, date, p);
 
@@ -237,6 +244,7 @@ function logDay(p) {
       var bmr = scanBmrOn(date);
       if (bmr != null) sh.getRange(res.row, 10).setValue(bmr);
     }
+    if (res.created) stampNewRow(sh, res.row);
 
     var added = addTotals(sh, res.row, p);
     var noted = appendMeal(sh, res.row, p);
@@ -253,6 +261,7 @@ function logDay(p) {
       ok: true, action: 'log', date: date,
       created: res.created, updated: !res.created,
       wrote: res.wrote, added: added, meal: noted, row: row,
+      adjustment: dayAdjustment(row) || undefined,
       summary: summarise(row)
     };
   } finally { lock.releaseLock(); }
@@ -306,7 +315,8 @@ function appendMeal(sh, row, p) {
   var meal = timed || (p.mealnote == null ? '' : String(p.mealnote).trim());
   if (meal) {
     lines.push('- ' + (timed ? Utilities.formatDate(new Date(), 'Asia/Singapore', 'h:mm a') + ' ' : '') +
-      meal + mealBracket({ kcal: mealKcal(p), p: mealAdd(p, 'protein'), f: mealAdd(p, 'fat'), c: mealAdd(p, 'carbs') }));
+      meal + mealBracket({ kcal: mealKcal(p), p: mealAdd(p, 'protein'), f: mealAdd(p, 'fat'), c: mealAdd(p, 'carbs'),
+                           source: mealSourceParam(p) }));
   }
   var plain = p.noteline == null ? '' : String(p.noteline).trim();
   if (plain) lines.push(plain);
@@ -392,8 +402,9 @@ function unlogMeal(p) {
 
     lines.splice(hit.index, 1);
     sh.getRange(row, 14).setValue(lines.join('\n').replace(/^\n+|\n+$/g, ''));
-    var fatNote = clearFatNote(sh, row);
     writeDerived(sh, row);
+    var fatNote = clearFatNote(sh, row);
+    var day = readRow(sh, DAILY_MAP, DAILY_COLS_N, date);
 
     return {
       ok: true, action: 'unlog', date: date,
@@ -401,11 +412,13 @@ function unlogMeal(p) {
       duplicates: dupes || undefined,
       clamped: clamped.length ? clamped : undefined,
       fatNoteRemoved: fatNote || undefined,
+      adjustment: dayAdjustment(day) || undefined,
       summary: 'Removed ' + (dupes ? 'one of ' + dupes + ' identical lines, ' : '') +
         '"' + line.trim() + '" and took ' + kcal + ' kcal back off ' + date +
         (dupes ? ' (' + (dupes - 1) + ' still there)' : '') +
         (clamped.length ? ' (' + clamped.join(', ') + ' would have gone below zero, so held at 0)' : '') +
-        (fatNote ? '. Fat is back within the limit, so "' + fatNote + '" went too' : '') + '.'
+        (fatNote ? '. Fat is back within the limit, so "' + fatNote + '" went too' : '') +
+        '. The day now: ' + summarise(day) + '.'
     };
   } finally {
     lock.releaseLock();
@@ -450,12 +463,13 @@ function editMeal(p) {
   var needle = String(p.match == null ? '' : p.match).trim();
   if (!needle) throw new Error('edit needs match=<a word from the meal>, e.g. match=chicken%20rice.');
   var text = String(p.newnote != null ? p.newnote : (p.mealnote != null ? p.mealnote : '')).trim();
-  var want = {}, any = !!text;
+  var source = mealSource(p.newsource);
+  var want = {}, any = !!text || !!source;
   EDIT_FIELDS.forEach(function (f) {
     want[f.key] = editParam(p, 'new', f);
     if (want[f.key] != null) any = true;
   });
-  if (!any) throw new Error('edit needs something to change: newNote, newCalories, newProtein, newFat or newCarbs.');
+  if (!any) throw new Error('edit needs something to change: newNote, newCalories, newProtein, newFat, newCarbs or newSource.');
 
   var lock = LockService.getDocumentLock();
   if (!lock.tryLock(20000)) throw new Error('Sheet busy, try again.');
@@ -484,40 +498,53 @@ function editMeal(p) {
       moves.push({ col: f.col, name: f.name, from: from, to: want[f.key] });
     });
     if (text) now.text = text;
+    if (source) now.source = source;
+    // A line with no bracket has nowhere to keep its source.
+    if (source && now.kcal == null) {
+      throw new Error('"' + was + '" carries no calories in brackets, so it cannot carry a source. ' +
+        'Send newCalories=<number> with it.');
+    }
 
     var totals = {}, changes = {}, clamped = [];
     moves.forEach(function (m) {
       changes[m.name] = { from: m.from, to: m.to };
       if (m.to !== m.from) totals[headerName(sh, m.col)] = shiftTotal(sh, row, m.col, m.to - m.from, clamped);
     });
+    if (source && source !== old.source) changes.source = { from: old.source, to: source };
     var line = mealLine(now);
     lines[hit.index] = line;
     sh.getRange(row, 14).setValue(lines.join('\n'));
-    var fatNote = clearFatNote(sh, row);
     writeDerived(sh, row);
+    var fatNote = clearFatNote(sh, row);
+    var day = readRow(sh, DAILY_MAP, DAILY_COLS_N, date);
 
     var said = moves.filter(function (m) { return m.to !== m.from; })
       .map(function (m) { return m.name + ' ' + m.from + ' -> ' + m.to; });
+    if (changes.source) said.push('source ' + (old.source || 'none') + ' -> ' + source);
     return {
       ok: true, action: 'edit', date: date,
       was: was, now: line, changes: changes, totals: totals,
       duplicates: hit.dupes || undefined,
       clamped: clamped.length ? clamped : undefined,
       fatNoteRemoved: fatNote || undefined,
+      adjustment: dayAdjustment(day) || undefined,
       summary: 'Changed "' + was + '" to "' + line + '" on ' + date +
         (said.length ? ' (' + said.join(', ') + ')' : '') +
         (clamped.length ? ' (' + clamped.join(', ') + ' would have gone below zero, so held at 0)' : '') +
-        (fatNote ? '. Fat is back within the limit, so "' + fatNote + '" went too' : '') + '.'
+        (fatNote ? '. Fat is back within the limit, so "' + fatNote + '" went too' : '') +
+        '. The day now: ' + summarise(day) + '.'
     };
   } finally {
     lock.releaseLock();
   }
 }
 
-/** Run ONCE from the editor after changing activity_factor_pct: rewrites
- *  TDEE and Deficit on every Daily Log row, so the whole history is on the
- *  new figure. New writes use it anyway; this only brings old rows along.
- *  Nothing else in a row is touched. */
+/** Run from the editor after changing activity_factor_pct: rewrites TDEE,
+ *  Deficit and EstAdjKcal on every Daily Log row. Days on the activity
+ *  adjustment (EstAdjPct blank) move to the new activity figure; days on the
+ *  adjustment for estimated meals keep the percentage they were given, so
+ *  changing estimate_adjust_pct never rewrites a finished day. Nothing else
+ *  in a row is touched. */
 function recomputeAllDays() {
   var lock = LockService.getDocumentLock();
   if (!lock.tryLock(20000)) throw new Error('Sheet busy, try again.');
@@ -526,7 +553,9 @@ function recomputeAllDays() {
     ensureDailyHeaders(sh);
     var last = sh.getLastRow();
     for (var row = 2; row <= last; row++) writeDerived(sh, row);
-    Logger.log('Recomputed ' + Math.max(0, last - 1) + ' days at activity factor ' + activityFactor() + '.');
+    Logger.log('Recomputed ' + Math.max(0, last - 1) + ' days. Days without EstAdjPct: activity at ' +
+      Math.round(activityFactor() * 100) + '%. Today: estimate_adjust_pct ' +
+      (estimateAdjustPct() == null ? 'not set' : estimateAdjustPct() + '%') + '.');
   } finally { lock.releaseLock(); }
 }
 
@@ -660,8 +689,17 @@ function mealKcal(p) {
  * so taking a meal out, or changing it, can read back exactly what it put
  * in. Before 31 Oct 2026 the bracket held calories only, and the macros of a
  * meal logged in another chat were simply lost to unlog. Lines written then,
- * "(520 kcal)", still read: their macros are just unknown. */
-var MEAL_TAIL = /\s*\((\d+(?:\.\d+)?)\s*kcal((?:[,\s]*[PFC]\d+(?:\.\d+)?)*)\s*\)\s*$/i;
+ * "(520 kcal)", still read: their macros are just unknown.
+ *
+ * Since the adjustment for estimated meals, the bracket ends with where the
+ * numbers came from:
+ *
+ *      - chicken rice (520 kcal, P32 F18 C60, estimate)
+ *      - Sukiya gyudon (650 kcal, P25 F22 C85, chain)
+ *      - protein shake (255 kcal, P33 F5 C20, label)
+ *
+ * A line with no source is read as an estimate. */
+var MEAL_TAIL = /\s*\((\d+(?:\.\d+)?)\s*kcal((?:[,\s]*[PFC]\d+(?:\.\d+)?)*)(?:[,\s]+(label|chain|estimate))?\s*\)\s*$/i;
 var MEAL_TIME = /^(\d{1,2}:\d{2}\s*[AP]M)\s+/i;
 
 /** The macro a meal call adds, for its line: addProtein=32 -> 32. */
@@ -670,21 +708,23 @@ function mealAdd(p, what) {
   return v == null ? null : Math.round(v * 10) / 10;
 }
 
-/** " (520 kcal, P32 F18 C60)": only what is known; nothing without calories. */
+/** " (520 kcal, P32 F18 C60, estimate)": only what is known; nothing without
+ *  calories. */
 function mealBracket(m) {
   if (m.kcal == null) return '';
   var mac = [];
   if (m.p != null) mac.push('P' + m.p);
   if (m.f != null) mac.push('F' + m.f);
   if (m.c != null) mac.push('C' + m.c);
-  return ' (' + Math.round(m.kcal) + ' kcal' + (mac.length ? ', ' + mac.join(' ') : '') + ')';
+  return ' (' + Math.round(m.kcal) + ' kcal' + (mac.length ? ', ' + mac.join(' ') : '') +
+    (m.source ? ', ' + m.source : '') + ')';
 }
 
-/** A diary bullet, taken apart: its time, its food words, and its numbers
- *  (null where the bracket does not say). */
+/** A diary bullet, taken apart: its time, its food words, its numbers and
+ *  its source (null where the bracket does not say). */
 function parseMeal(line) {
   var body = String(line).replace(/^\s*[-•*]\s*/, '');
-  var out = { time: '', text: body, kcal: null, p: null, f: null, c: null };
+  var out = { time: '', text: body, kcal: null, p: null, f: null, c: null, source: null };
   var m = body.match(MEAL_TAIL);
   if (m) {
     out.kcal = Number(m[1]);
@@ -692,6 +732,7 @@ function parseMeal(line) {
     (m[2].match(/[PFC]\d+(?:\.\d+)?/gi) || []).forEach(function (t) {
       out[t.charAt(0).toLowerCase()] = Number(t.slice(1));
     });
+    if (m[3]) out.source = m[3].toLowerCase();
   }
   var t = out.text.match(MEAL_TIME);
   if (t) { out.time = t[1]; out.text = out.text.slice(t[0].length); }
@@ -741,14 +782,19 @@ function fatLimit() { return targetNum('fat_ceiling_g', 70); }
  *  the tab or the key is missing or not a number. */
 function targetNum(key, dflt) {
   var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Targets');
+  var found = dflt;
   if (sh && sh.getLastRow() >= 2) {
     var vals = sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues();
+    // Keys are read the way the dashboard reads them ("Estimate adjust pct"
+    // is estimate_adjust_pct), and the LAST row with a key wins, as it does
+    // on the page: the two must never read different settings.
     for (var i = 0; i < vals.length; i++) {
-      if (String(vals[i][0]).trim() === key && toNum(vals[i][1]) != null) return toNum(vals[i][1]);
+      if (targetKey(vals[i][0]) === key && toNum(vals[i][1]) != null) found = toNum(vals[i][1]);
     }
   }
-  return dflt;
+  return found;
 }
+function targetKey(k) { return String(k).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_'); }
 
 /** How much of the activity burn to count: Targets' activity_factor_pct, 100
  *  when unset. The formula prices workouts and steps from the watch, and over
@@ -763,12 +809,122 @@ function activityFactor() {
   return pct >= 10 && pct <= 150 ? pct / 100 : 1;
 }
 
+/* --- the adjustment for estimated meals --------------------------------
+ * Over 31 Aug - 28 Nov 2026 the watch's burn, counted in full, averaged 2,173
+ * kcal a day; his weight said 1,984 +/- 29. Either the burn is overstated or
+ * the food is under-logged, and the scale cannot say which. Until 30 Nov the
+ * gap was taken off the activity (activity_factor_pct, 62%). From then on it
+ * is put where it most likely is: on the meals whose numbers are a guess.
+ *
+ * Every meal line says where its numbers came from:
+ *    label     a nutrition label, or made at home from known ingredients
+ *    chain     a restaurant chain that publishes its nutrition: a smaller
+ *              error (sauces, chilli, portions), so a third of the adjustment
+ *    estimate  hawker, restaurant, cafe, bakery, takeaway, cooked by others
+ * A line that does not say is an estimate, and so are calories in the day's
+ * total that no line accounts for.
+ *
+ *    EstAdjKcal = estimate_adjust_pct% x (estimate kcal + chain kcal / 3)
+ *    the fat it adds = EstAdjKcal / 9   (the hidden calories are cooking oil)
+ *    protein and carbs are left as logged
+ *    TDEE    = BMR + workouts + steps, counted in full
+ *    Deficit = TDEE - (Cal_Eaten + EstAdjKcal)
+ *
+ * Which method a day is on is written in the day's own row: EstAdjPct holds
+ * the percentage it was given. Today's follows estimate_adjust_pct in the
+ * Targets tab until midnight, as the BMR follows the scans; a finished day
+ * keeps it, so recalibrating never rewrites the past. A day with EstAdjPct
+ * blank is on the activity adjustment as before, which is how every day
+ * before the switch stays exactly as it was. Leaving estimate_adjust_pct out
+ * of the Targets tab keeps the old method for today too.
+ *
+ * Same rule as mealAdjustment() in assets/app.js. */
+var CHAIN_SHARE = 1 / 3;
+var MEAL_SOURCES = { label: 'label', chain: 'chain', estimate: 'estimate', est: 'estimate' };
+
+/** The percentage for estimated meals from the Targets tab, or null when it
+ *  is not set (or outside 0-50, a typing slip). */
+function estimateAdjustPct() {
+  return adjPctValue(targetNum('estimate_adjust_pct', null));
+}
+
+/** A percentage as typed, made safe; null when it cannot be one.
+ *    "15", 15, "15%"  -> 15
+ *    0.15             -> 15: a cell formatted as a percentage holds 0.15 for
+ *                        "15%", and taking that as 0.15% would add nothing
+ *    0                -> 0 (a real setting: nothing added)
+ *    anything outside 0-50, or text -> null
+ *  The same rule as adjPctValue() in assets/app.js. */
+function adjPctValue(v) {
+  if (v === '' || v == null) return null;
+  var n = typeof v === 'number' ? v : toNum(v);
+  if (n == null || isNaN(n)) return null;
+  if (n > 0 && n < 1) n = Math.round(n * 1000) / 10;
+  return n >= 0 && n <= 50 ? n : null;
+}
+
+/** A row made now, for any date, is stamped with the setting in force: a
+ *  day with no row before the switch has nothing to keep "as it was", and
+ *  left blank it would sit on the old method for good. */
+function stampNewRow(sh, row) {
+  var pct = estimateAdjustPct();
+  if (pct != null) sh.getRange(row, EST_PCT_COL).setValue(pct);
+}
+
+/** "Estimate" -> 'estimate'; blank -> null; anything else refuses. */
+function mealSource(v) {
+  if (v == null || String(v).trim() === '') return null;
+  var s = MEAL_SOURCES[String(v).trim().toLowerCase()];
+  if (!s) throw new Error('source must be label, chain or estimate (got "' + v + '").');
+  return s;
+}
+function mealSourceParam(p) { return mealSource(p.source != null ? p.source : p.mealsource); }
+
+/** The calories in a day's diary by where they came from. Lines with no
+ *  source, and calories in the total that no line accounts for, count as
+ *  estimate. */
+function mealSplit(notes, cal) {
+  var out = { estimate: 0, chain: 0, label: 0 }, lined = 0;
+  String(notes == null ? '' : notes).split('\n').forEach(function (l) {
+    if (!/^\s*[-•*]\s+/.test(l)) return;
+    var m = parseMeal(l);
+    if (m.kcal == null) return;
+    lined += m.kcal;
+    out[m.source || 'estimate'] += m.kcal;
+  });
+  if (cal != null && cal - lined > 0) out.estimate += cal - lined;
+  return out;
+}
+
+/** The kcal a day's estimated meals add, at `pct`. */
+function mealAdjustKcal(pct, split) {
+  return Math.round(pct / 100 * (split.estimate + split.chain * CHAIN_SHARE));
+}
+
+/** The adjustment as a read-back row shows it, or null for a day on the old
+ *  method: { pct, kcal, fat, eaten, fatTotal }. */
+function dayAdjustment(row) {
+  var pct = row ? adjPctValue(row.EstAdjPct) : null;
+  if (pct == null) return null;
+  var kcal = numOrNull(row.EstAdjKcal) || 0, fat = Math.round(kcal / 9 * 10) / 10;
+  var cal = numOrNull(row.Cal_Eaten), f = numOrNull(row.Fat_g);
+  return { pct: pct, chainPct: Math.round(pct * CHAIN_SHARE * 10) / 10,
+           kcal: kcal, fat: fat,
+           eaten: cal == null ? null : Math.round(cal + kcal),
+           fatTotal: f == null ? null : Math.round((f + fat) * 10) / 10 };
+}
+
 /** After a meal comes out or shrinks, a "fat over from ..." line can be left
  *  saying something no longer true. Once the day's fat is known and back
- *  within the limit, it goes. Blank fat is unknown, not under: it stays. */
+ *  within the limit, it goes. Blank fat is unknown, not under: it stays. On a
+ *  day with the adjustment for estimated meals, the fat that counts includes
+ *  its share (EstAdjKcal / 9), so run writeDerived() first. */
 function clearFatNote(sh, row) {
   var fat = sh.getRange(row, 5).getValue();
-  if (fat === '' || fat == null || isNaN(fat) || Number(fat) > fatLimit()) return null;
+  if (fat === '' || fat == null || isNaN(fat)) return null;
+  var adj = adjPctValue(sh.getRange(row, EST_PCT_COL).getValue()) != null
+    ? (numOrNull(sh.getRange(row, EST_KCAL_COL).getValue()) || 0) / 9 : 0;
+  if (Number(fat) + adj > fatLimit()) return null;
   var lines = String(sh.getRange(row, 14).getValue() || '').split('\n');
   var gone = lines.filter(function (l) { return /^\s*fat over\b/i.test(l); });
   if (!gone.length) return null;
@@ -988,6 +1144,7 @@ function hsSync(e) {
       if (res.created) {
         var bmr = scanBmrOn(date);
         if (bmr != null) sh.getRange(res.row, 10).setValue(bmr);
+        stampNewRow(sh, res.row);
       }
       writeDerived(sh, findRow(sh, date));
       days[date] = t;
@@ -1547,11 +1704,16 @@ function upsert(sh, map, nCols, date, p) {
  *  otherwise miss its own day (17 Oct 2026 kept 1,709 after a 1,685 scan),
  *  and a stale BMR sent with a meal would stand. Once the day is over its BMR
  *  is frozen: a later scan never rewrites a finished day. Same rule as
- *  buildDays() in assets/app.js. */
+ *  buildDays() in assets/app.js.
+ *
+ *  EstAdjPct behaves the same way: today's follows estimate_adjust_pct in
+ *  the Targets tab, a finished day keeps what it had, and a day that never
+ *  had one stays on the activity adjustment. EstAdjKcal is derived, like
+ *  TDEE. See "the adjustment for estimated meals". */
 function writeDerived(sh, row) {
   if (!row) return;
   var v = sh.getRange(row, 1, 1, DAILY_COLS_N).getValues()[0];
-  var cal = v[2], bmr = v[9];
+  var cal = v[2], bmr = v[9], pct = adjPctValue(v[EST_PCT_COL - 1]);
   var haveNum = function (x) { return x !== '' && x != null && !isNaN(x); };
   var date = cellDate(v[0]);
   if (date && date === todaySGT()) {
@@ -1560,13 +1722,21 @@ function writeDerived(sh, row) {
       sh.getRange(row, 10).setValue(scanned);
       bmr = scanned;
     }
+    var want = estimateAdjustPct();
+    if (want !== pct) {
+      sh.getRange(row, EST_PCT_COL).setValue(want == null ? '' : want);
+      pct = want;
+    }
   }
+  var adj = pct != null && haveNum(cal) ? mealAdjustKcal(pct, mealSplit(v[13], Number(cal))) : null;
+  sh.getRange(row, EST_KCAL_COL).setValue(adj == null ? '' : adj);
   if (!haveNum(bmr)) { sh.getRange(row, 11, 1, 2).setValue(''); return; }
   var a = dayActivity(Number(bmr), numOrNull(v[6]), numOrNull(v[8]), numOrNull(v[14]),
                       numOrNull(v[15]), stepWeight(cellDate(v[0])));
-  var tdee = Math.round(Number(bmr) + a.total * activityFactor());
+  // on the adjustment for estimated meals the activity counts in full
+  var tdee = Math.round(Number(bmr) + a.total * (pct != null ? 1 : activityFactor()));
   sh.getRange(row, 11).setValue(tdee);
-  sh.getRange(row, 12).setValue(haveNum(cal) ? tdee - Number(cal) : '');
+  sh.getRange(row, 12).setValue(haveNum(cal) ? tdee - Number(cal) - (adj || 0) : '');
 }
 
 var STEP_KCAL_PER_KG = 0.0004;
@@ -1766,21 +1936,29 @@ function scanBmrOn(date) {
 function summarise(row) {
   if (!row) return '';
   var cal = row.Cal_Eaten != null ? row.Cal_Eaten : row.Calories;
-  var bmr = row.BMR;
+  var bmr = row.BMR, adj = dayAdjustment(row);
   var bits = [];
-  bits.push(cal == null ? 'no intake logged' : cal + ' kcal');
+  if (cal == null) bits.push('no intake logged');
+  else if (adj && adj.kcal) {
+    bits.push(cal + ' kcal logged + ' + adj.kcal + ' for estimated meals (' + adj.pct + '%, chains ' +
+              adj.chainPct + '%) = ' + adj.eaten + ' kcal eaten');
+  } else bits.push(cal + ' kcal');
   if (bmr != null) {
     var a = dayActivity(Number(bmr), numOrNull(row.Steps), numOrNull(row.ExerciseCal),
                         numOrNull(row.ExerciseMin), numOrNull(row.WorkoutSteps), stepWeight(row.Date));
-    var tdee = Math.round(Number(bmr) + a.total * activityFactor());
+    var tdee = Math.round(Number(bmr) + a.total * (adj ? 1 : activityFactor()));
     bits.push('burn ' + tdee);
     if (cal != null) {
-      var def = tdee - cal;
-      bits.push((def >= 0 ? 'deficit +' : 'surplus ') + def);
+      var def = tdee - cal - (adj ? adj.kcal : 0);
+      // a surplus is a positive number of its own, never "surplus -120"
+      bits.push(def >= 0 ? 'deficit +' + def : 'surplus ' + (-def));
     }
   }
   if (row.Protein_g != null) bits.push('P ' + row.Protein_g + 'g');
-  if (row.Fat_g != null) bits.push('F ' + row.Fat_g + 'g');
+  if (row.Fat_g != null) {
+    bits.push(adj && adj.fat ? 'F ' + adj.fatTotal + 'g (' + row.Fat_g + ' logged + ' + adj.fat + ' for estimated meals)'
+                             : 'F ' + row.Fat_g + 'g');
+  }
   return bits.join(' \u00b7 ');
 }
 

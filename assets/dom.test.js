@@ -31,9 +31,9 @@ function eq(name, got, want) {
 const T = el => (el ? el.textContent.replace(/\s+/g, ' ').trim() : null);
 
 /* ---- the sheet, as CSV ------------------------------------------------- */
-const DAILY_HEAD = 'Date,DayType,Cal_Eaten,Protein_g,Fat_g,Carbs_g,Steps,ActiveCal,ExerciseCal,BMR,TDEE,Deficit,GymDay,Notes,ExerciseMin,WorkoutSteps';
+const DAILY_HEAD = 'Date,DayType,Cal_Eaten,Protein_g,Fat_g,Carbs_g,Steps,ActiveCal,ExerciseCal,BMR,TDEE,Deficit,GymDay,Notes,ExerciseMin,WorkoutSteps,EstAdjPct,EstAdjKcal';
 const q = v => (v == null ? '' : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v));
-const dailyRow = o => [o.date, o.type, o.cal, o.p, o.f, o.c, o.steps, o.active, o.ex, o.bmr, '', '', o.gym, o.notes, o.min, o.ws].map(q).join(',');
+const dailyRow = o => [o.date, o.type, o.cal, o.p, o.f, o.c, o.steps, o.active, o.ex, o.bmr, '', '', o.gym, o.notes, o.min, o.ws, o.adj, ''].map(q).join(',');
 const daily = rows => [DAILY_HEAD].concat(rows.map(dailyRow)).join('\n');
 const BASE_HEAD = 'Date,Weight_kg,BodyFat_pct,BodyFatMass_kg,SkeletalMuscle_kg,BMR,Notes';
 const BODY_HEAD = 'Date,Weight_kg,BodyFat_pct,LeanMass_kg,BoneMass_kg,BodyWater_kg,BMI,Source,Measured';
@@ -193,7 +193,7 @@ console.log('\n=== Today, under the plan: what is left in it ===');
   // 1,709 plan, 1,920 burn: the middle tank holds the 211 between them
   eq('what was eaten, over the tanks', h.eaten, '900');
   eq('three tanks: the plan, the gap to the burn, anything over',
-     h.tanks, ['Plan 1,709 | 900 of 1,709', 'Burn ~1,920 | 0 of 211', 'Over | 0']);
+     h.tanks, ['Plan 1,709 | 900 of 1,709', 'Burn ~1,920 | 0 of 211', 'Surplus | 0']);
   eq('900 / 1,709 = 52.7% of the plan tank, the others empty', h.fills, ['52.7%', '0.0%', '0.0%']);
   eq('the plan is the BMR floor, and the note says so', h.note, 'plan held at your BMR, the floor');
   eq('protein, fat and carbs against their own limits', h.macros, ['Protein 80 / 150 g', 'Fat 30 / 70 g', 'Carbs 90 g']);
@@ -225,7 +225,7 @@ console.log('\n=== Today, under the plan: what is left in it ===');
   // 85% of 2,115 = 1,798, so the goal was +317, and +315 just misses it
   const last = app.d.querySelector('.lastday');
   eq('yesterday\'s strip', [T(last.querySelector('.lbl')), T(last.querySelector('b')), T(last.querySelector('.sub'))],
-     ['Yesterday · Busy · done', '+315kcal', '1,800 eaten · 2,115 burned · target 1,798 · goal +317']);
+     ['Yesterday · Busy · done', '+315kcal deficit', '1,800 eaten · 2,115 burned · target 1,798 · goal +317']);
   eq('two short of goal is amber, not green', last.querySelector('b').className, 'caution');
 
   // the 7-day average: deficits 14, 16, -124, 102, 147, 315 = 470 / 6 = +78;
@@ -263,23 +263,25 @@ console.log('\n=== Today, under the plan: what is left in it ===');
   // the plan tank is full, 91 of the 211 between plan and burn is 43.1%, and
   // nothing is past the burn
   eq('the tanks: plan full, the gap filling, nothing over',
-     [x.tanks, x.fills], [['Plan 1,709 | full', 'Burn ~1,920 | 91 of 211', 'Over | 0'], ['100.0%', '43.1%', '0.0%']]);
+     [x.tanks, x.fills], [['Plan 1,709 | full', 'Burn ~1,920 | 91 of 211', 'Surplus | 0'], ['100.0%', '43.1%', '0.0%']]);
 
   app.tabs.daily = daily(HISTORY.concat([todayRow(2000)]));
   await refresh(app);
   x = hero(app);
-  eq('past the burn: 2,000 - 1,920 = 80 over, red', [x.num, x.cap, x.tone], ['80', 'over burn', 'bad']);
-  eq('still saying how far past the plan', x.past, '291 past plan');
+  eq('past the burn: one number, the surplus, 2,000 - 1,920 = 80, red', [x.num, x.cap, x.tone], ['80', 'surplus', 'bad']);
+  eq('no second red number beside it', x.past, null);
+  eq('how far past the plan moves into the panel', x.panel.includes('past plan = +291'), true);
   eq('every tank full, and the last one says by how much',
-     [x.tanks, x.fills], [['Plan 1,709 | full', 'Burn ~1,920 | 211 of 211', 'Over | +80'], ['100.0%', '100.0%', '100.0%']]);
-  eq('deficit in the panel goes negative', x.panel.includes('deficit · burn less eaten = −80'), true);
+     [x.tanks, x.fills], [['Plan 1,709 | full', 'Burn ~1,920 | 211 of 211', 'Surplus | +80'], ['100.0%', '100.0%', '100.0%']]);
+  eq('the panel says surplus, not a negative deficit', [x.panel.includes('surplus · eaten less burn = +80'),
+     x.panel.some(r => /^deficit/.test(r))], [true, false]);
 
   app.tabs.daily = daily(HISTORY.concat([todayRow(null)]));
   await refresh(app);
   x = hero(app);
   eq('nothing eaten: the whole plan, uncoloured', [x.num, x.cap, x.tone], ['1,709', 'planned today', '']);
   eq('nothing eaten: every tank empty', [x.eaten, x.tanks, x.fills],
-     ['0', ['Plan 1,709 | 0 of 1,709', 'Burn ~1,920 | 0 of 211', 'Over | 0'], ['0.0%', '0.0%', '0.0%']]);
+     ['0', ['Plan 1,709 | 0 of 1,709', 'Burn ~1,920 | 0 of 211', 'Surplus | 0'], ['0.0%', '0.0%', '0.0%']]);
   eq('and the note says why', x.note, 'nothing logged yet today');
 
   console.log('\n=== the tanks fill in turn, whatever has been eaten ===');
@@ -293,7 +295,7 @@ console.log('\n=== Today, under the plan: what is left in it ===');
     await refresh(app);
     const k = hero(app);
     const want = cal === 0 ? ['1,709', 'planned today'] : cal <= 1709 ? [(1709 - cal).toLocaleString('en-GB'), 'left in plan']
-      : cal <= 1920 ? [(1920 - cal).toLocaleString('en-GB'), 'left before even'] : [(cal - 1920).toLocaleString('en-GB'), 'over burn'];
+      : cal <= 1920 ? [(1920 - cal).toLocaleString('en-GB'), 'left before even'] : [(cal - 1920).toLocaleString('en-GB'), 'surplus'];
     const fills = [pc(Math.min(cal, 1709) / 1709 * 100), pc((cal - 1709) / 211 * 100), cal > 1920 ? '100.0%' : '0.0%'];
     if (k.num !== want[0] || k.cap !== want[1] || k.eaten !== cal.toLocaleString('en-GB') ||
         JSON.stringify(k.fills) !== JSON.stringify(fills)) wrong.push(cal);
@@ -336,7 +338,7 @@ console.log('\n=== Today with a workout: the plan comes off the floor ===');
   const h = hero(app);
   eq('1,972 - 1,500 = 472 left in plan', [h.num, h.cap, h.tone], ['472', 'left in plan', 'good']);
   eq('tanks: plan 1,972, burn 2,320, so 348 between them', h.tanks,
-     ['Plan 1,972 | 1,500 of 1,972', 'Burn ~2,320 | 0 of 348', 'Over | 0']);
+     ['Plan 1,972 | 1,500 of 1,972', 'Burn ~2,320 | 0 of 348', 'Surplus | 0']);
   eq('not floored, so the note is the burn so far', h.note, '≈1,607 kcal burned so far');
   // 1,709 x 50/1440 = 59 resting inside the workout; 997 + 451 + 159 = 1,607
   eq('the burn, part by part, adding up to the burn so far', h.panel.filter(r => /^(plan|resting|workouts|steps|burned)/.test(r)),
@@ -479,8 +481,10 @@ console.log('\n=== the scale check, with enough weigh-ins ===');
   /* Fifty days to yesterday, 16 Aug to 4 Oct, every morning on a straight line
    * down 0.02 kg a day, eating 2,000 a day with no activity logged, so the
    * formula's burn is the BMR, 1,672.
-   *   weight says: 2000 + 0.02 x 7700 = 2,154, with no scatter so no range
-   *   gap: 1,672 - 2,154 = -482, outside the range: the formula runs LOW */
+   *   weight says: losing 0.02 x 7700 = a deficit of 154 a day, with no
+   *     scatter so no range
+   *   NutriBoii counted 1,672 - 2,000 = a surplus of 328 a day
+   *   gap: -328 - 154 = -482, outside the range: NutriBoii is too strict */
   const run = async (days, cal) => {
     const rows = [], body = [BODY_HEAD];
     for (let i = 0; i < days; i++) {
@@ -497,20 +501,40 @@ console.log('\n=== the scale check, with enough weigh-ins ===');
     return out;
   };
   let c = await run(50, 2000);
-  eq('implied burn, and the range', c.big, '2,154± 0 kcal/day');
-  eq('the verdict', c.sub, 'Outside the range: the formula is running LOW. NutriBoii’s burn averaged 1,672 over the same 50 days (−482). From 50 morning weigh-ins, 16 Aug to 4 Oct.');
-  eq('outside the range is amber', c.cls, 'big caution');
+  eq('the deficit the weight shows, and the range', c.big, '154kcal/day deficit ± 0');
+  eq('the verdict', c.sub, 'Outside the range: NutriBoii is too strict by 482 kcal a day. NutriBoii counted a surplus of 328 a day over the same 50 days. From 50 morning weigh-ins, 16 Aug to 4 Oct.');
+  eq('too strict is amber: it costs food, not fat', c.cls, 'big caution');
   eq('clean', [c.errors, c.bad], [[], []]);
 
-  // eating 1,518 instead: 1518 + 154 = 1,672, exactly the formula's burn
+  // eating 1,518 instead: 1,672 - 1,518 = 154 counted, exactly what the weight shows
   c = await run(50, 1518);
-  eq('agreement reads as agreement', /^Inside the range: the formula stands\./.test(c.sub), true);
+  eq('agreement reads as agreement', /^Inside the range: NutriBoii’s numbers stand\. NutriBoii counted a deficit of 154 a day/.test(c.sub), true);
   eq('and is not coloured', c.cls, 'big');
 
   // twenty days is too short to judge, whatever the numbers say
   c = await run(20, 2000);
-  eq('under six weeks: too early, and says how far along', /^Too early to judge the formula: 20 of 42 days/.test(c.sub), true);
+  eq('under six weeks: too early, and says how far along', /^Too early to judge: 20 of 42 days/.test(c.sub), true);
   eq('too early is never amber', c.cls, 'big');
+
+  // eating 1,500 while the weight stays flat: NutriBoii counted a deficit of
+  // 1,672 - 1,500 = 172 a day that his weight never showed. That is the
+  // direction that gains fat, and it is red.
+  {
+    const rows = [], body = [BODY_HEAD];
+    for (let i = 0; i < 50; i++) {
+      const date = new Date(Date.UTC(2026, 9, 4 - 49 + i)).toISOString().slice(0, 10);
+      rows.push({ date, cal: 1500, bmr: 1672 });
+      body.push(bodyRow(date, '80.00', '7:30 AM'));
+    }
+    const app = await boot({ daily: daily(rows), base: BASE, body: body.join('\n') });
+    click(app, '[data-view="trends"]');
+    const x = [...app.d.querySelectorAll('#view-trends .cell')].find(y => /Your weight says/.test(T(y)));
+    eq('too generous is red, and says what it costs',
+       [T(x.querySelector('.big')), x.querySelector('.big').className,
+        /^Outside the range: NutriBoii is too generous by 172 kcal a day, so following it gains fat\./.test(T(x.querySelector('.sub')))],
+       ['0kcal/day deficit ± 0', 'big bad', true]);
+    app.w.close();
+  }
 }
 
 console.log('\n=== the scale stopped arriving: the check stops with it, and the page says so ===');
@@ -522,10 +546,11 @@ console.log('\n=== the scale stopped arriving: the check stops with it, and the 
    * Here: sixty days of food, 6 Aug to 4 Oct, eating 2,000 for the first fifty
    * and 3,000 for the last ten; weigh-ins on the first fifty only (to 24 Sep),
    * falling 0.02 kg a day. The window must end on 24 Sep:
-   *   weight says 2000 + 0.02 x 7700 = 2,154 over those 50 days
-   * Run to yesterday instead, intake averages (50x2000 + 10x3000)/60 = 2,167
-   * and the answer comes out 2,321: ten days of eating with no weight behind
-   * them. */
+   *   weight shows a deficit of 0.02 x 7700 = 154 over those 50 days, and
+   *   NutriBoii counted 1,672 - 2,000 = a surplus of 328
+   * Run to yesterday instead, the counted surplus averages
+   * (50 x 328 + 10 x 1,328) / 60 = 495: ten days of eating with no weight
+   * behind them. */
   const rows = [], body = [BODY_HEAD];
   for (let i = 0; i < 60; i++) {
     const date = new Date(Date.UTC(2026, 9, 4 - 59 + i)).toISOString().slice(0, 10);
@@ -537,9 +562,9 @@ console.log('\n=== the scale stopped arriving: the check stops with it, and the 
      ['No weigh-in has arrived since 24 Sept (11 days). If you have weighed in since, the scale’s link to the phone has stopped. Steps are being priced at that last weight.']);
   click(app, '[data-view="trends"]');
   const c = [...app.d.querySelectorAll('#view-trends .cell')].find(x => /Your weight says/.test(T(x)));
-  eq('the check uses only the days it has weight for', T(c.querySelector('.big')), '2,154± 0 kcal/day');
+  eq('the check uses only the days it has weight for', T(c.querySelector('.big')), '154kcal/day deficit ± 0');
   eq('and says where it stops, and why', T(c.querySelector('.sub')),
-     'Outside the range: the formula is running LOW. NutriBoii’s burn averaged 1,672 over the same 50 days (−482). ' +
+     'Outside the range: NutriBoii is too strict by 482 kcal a day. NutriBoii counted a surplus of 328 a day over the same 50 days. ' +
      'From 50 morning weigh-ins, 6 Aug to 24 Sept. No weigh-in has arrived since, so it stops there.');
   eq('the Health Report carries the same warning', [...app.d.querySelectorAll('#view-trends .stale')].length, 1);
   eq('clean', [app.errors, badTokens(app)], [[], []]);
@@ -596,12 +621,148 @@ console.log('\n=== activity_factor_pct: the activity is scaled to what his weigh
     return out;
   };
   eq('the check names the setting that would match his weight', await run(),
-     'Outside the range: the formula is running HIGH. NutriBoii’s burn averaged 1,832 over the same 50 days (+10). ' +
+     'Outside the range: NutriBoii is too generous by 10 kcal a day, so following it gains fat. NutriBoii counted a deficit of 10 a day over the same 50 days. ' +
      'From 50 morning weigh-ins, 16 Aug to 4 Oct. To match your weight, set activity_factor_pct to 94 in the Targets tab.');
   // 160 x 0.94 = 150.4 -> 1,822, exactly what the weight says
   eq('and once set, says the weight agrees', await run('Key,Value,Unit,Notes\nactivity_factor_pct,94,%,'),
-     'Inside the range: the formula stands. NutriBoii’s burn averaged 1,822 over the same 50 days (+0). ' +
+     'Inside the range: NutriBoii’s numbers stand. NutriBoii counted a deficit of 0 a day over the same 50 days. ' +
      'From 50 morning weigh-ins, 16 Aug to 4 Oct. Activity is counted at 94% (activity_factor_pct in the Targets tab). Your weight agrees with that.');
+}
+
+console.log('\n=== the adjustment for estimated meals ===');
+{
+  /* Targets: activity_factor_pct 62 (the old method) and estimate_adjust_pct 15.
+   *
+   * 4 Oct is on the new method (EstAdjPct 15 in its row): 12,000 steps and a
+   * 40-min walk of 200 kcal at 75.5 kg, activity 153.56 + 289.92 = 443.48,
+   * counted in full: 1672 + 443.48 = 2,115. Its diary:
+   *    chicken rice 520 estimate, Sukiya bowl 600 chain, protein shake 255
+   *    label, kaya toast 300 with no source (an estimate) = 1,675 in lines,
+   *    and 1,800 logged, so 125 no line accounts for (an estimate)
+   *    estimate 520 + 300 + 125 = 945, chain 600
+   *    adjustment 15% x (945 + 600/3) = 15% x 1,145 = 171.75 -> 172
+   *    its fat 172/9 = 19.1, so 60 logged counts as 79.1: amber
+   *    eaten 1,800 + 172 = 1,972; deficit 2,115 - 1,972 = 143
+   *
+   * 1 Oct is from before: 10,000 steps at 76.0 = 304, at 62%: 188.48, 1,860.
+   *
+   * Today (14:00) follows the Targets tab: 15%. 4,300 steps at 75.2, 129.34,
+   * counted in full. Diary: chicken rice 520 estimate, protein shake 255
+   * label = 775 logged, 23 g fat.
+   *    adjustment 15% x 520 = 78; fat 78/9 = 8.7, so 31.7 counted
+   *    eaten 775 + 78 = 853
+   * The forecast prices the six days' activity the way TODAY counts it, in
+   * full: 91.56, 244.16, 304, 629.61, 175, 443.48, a mean of 314.635, so
+   *    1709 + 129.34 + (314.635 - 129.34) x 600/1440 = 1,915.55 -> 1,920
+   * (at the old days' 62% it would be 1,870, a plan 50 too low). 85% of
+   * 1,920 is 1,632, under the BMR: plan 1,709. Left: 1,709 - 853 = 856. */
+  const T15 = 'Key,Value,Unit,Notes\nactivity_factor_pct,62,%,\nestimate_adjust_pct,15,%,';
+  const OCT4 = '- chicken rice (520 kcal, P30 F18 C60, estimate)\n- Sukiya bowl (600 kcal, P25 F20 C80, chain)\n' +
+               '- protein shake (255 kcal, P33 F5 C20, label)\n- kaya toast (300 kcal, P8 F12 C40)';
+  const hist = HISTORY.map(r => r.date === '2026-10-04' ? Object.assign({}, r, { f: 60, notes: OCT4, adj: 15 }) : r);
+  const today = { date: TODAY, cal: 775, p: 63, f: 23, c: 80, steps: 4300, bmr: 1709,
+                  notes: '- chicken rice (520 kcal, P30 F18 C60, estimate)\n- protein shake (255 kcal, P33 F5 C20, label)' };
+  const app = await boot({ daily: daily(hist.concat([today])), base: BASE, body: BODY, targets: T15 });
+  const h = hero(app);
+  eq('left in plan: 1,709 - (775 + 78) = 856', [h.num, h.cap], ['856', 'left in plan']);
+  eq('eaten counts the adjustment, and says so', [h.eaten, T(h.el.querySelector('.hero-eaten span:last-child'))],
+     ['853', 'incl. +78 for estimates']);
+  eq('the forecast counts the usual days\' activity in full (1,920, not 1,870)', h.tanks[1], 'Burn ~1,920 | 0 of 211');
+  eq('the panel: logged, the adjustment, then eaten', h.panel.slice(4, 7),
+     ['logged = 775', 'adjustment for estimated meals = +78', 'eaten = 853']);
+  eq('fat counts its share, and says how much', [h.macros[1], h.macroWords[1]],
+     ['Fat 32 / 70 g', '38 g left before the limit. Includes 8.7 g for estimated meals.']);
+  eq('each meal says where its numbers came from, and what that adds',
+     [...app.d.querySelectorAll('#view-today .meal-n small')].map(T), ['estimate +15%', 'label']);
+  click(app, '#view-today .hp-row.burn-eadj [data-act="adjInfo"]');
+  const note = app.d.querySelector('#view-today .hp-row.burn-eadj + .adj-note');
+  eq('its (i) says what it is, with today\'s numbers', [note.hidden,
+     /counted 15% higher, and meals from chains that publish their nutrition a third of that/.test(T(note)),
+     /So far today: 520 kcal of estimates add 78 kcal, and 8.7 g of fat/.test(T(note))], [false, true, true]);
+  eq('yesterday\'s strip: eaten with its adjustment, the deficit said as one',
+     [...app.d.querySelectorAll('.lastday > *')].map(T),
+     ['Yesterday · Busy · done', '+143kcal deficit', '1,972 eaten (incl. +172 for estimates) · 2,115 burned · target 1,798 · goal +317']);
+
+  let r = openDay(app, '2026-10-04');
+  eq('a finished day on the new method: logged, adjustment, eaten, and the deficit after it',
+     [r['Logged'], r['Adjustment for estimated meals'], r['Eaten'], r['Burned (TDEE)'], r['Deficit']],
+     ['1,800 kcal', '+172 kcal', '1,972 kcal', '2,115 kcal', '+143 kcal']);
+  eq('its fat: what counts, and what it is made of', r['Fat'], '79.1 g (60 logged + 19.1 for estimated meals)');
+  const b4 = burnRows(app);
+  eq('its burn has no activity Adjustment line: the activity counts in full',
+     [b4[0], b4[b4.length - 1], b4.some(l => /Adjustment/.test(l)), addsUp(b4)], ['BMR = 1,672', 'Burn = 2,115', false, true]);
+  click(app, '#daySheet [data-act="adjInfo"]');
+  eq('the day sheet\'s (i) counts that day\'s meals',
+     /This day: 945 kcal of estimates and 600 of chain meals add 172 kcal, and 19.1 g of fat/.test(T(app.d.querySelector('#daySheet .row-note.adj-note'))), true);
+  r = openDay(app, '2026-10-01');
+  eq('a day from before the switch stays as it was: 62% activity, nothing added',
+     [r['Calories'], r['Burned (TDEE)'], r['Logged']], ['2,100 kcal', '1,860 kcal', undefined]);
+  eq('...with its activity Adjustment line', burnRows(app).some(l => /^Adjustment = /.test(l)), true);
+  eq('clean', [app.errors, badTokens(app)], [[], []]);
+  app.w.close();
+
+  // Without estimate_adjust_pct, today is on the old method; 4 Oct keeps its own 15%.
+  const off = await boot({ daily: daily(hist.concat([today])), base: BASE, body: BODY,
+                           targets: 'Key,Value,Unit,Notes\nactivity_factor_pct,62,%,' });
+  const ho = hero(off);
+  eq('the setting is the switch: today has no adjustment without it', [ho.eaten, ho.panel.some(p => /estimated/.test(p))], ['775', false]);
+  eq('...and a finished day keeps the method its row says', openDay(off, '2026-10-04')['Adjustment for estimated meals'], '+172 kcal');
+  off.w.close();
+  // The Targets tab did not load (or has no value) but today's row is
+  // stamped: today keeps its adjustment rather than showing the most
+  // generous numbers there are.
+  const lost = await boot({ daily: daily(hist.concat([Object.assign({}, today, { adj: 15 })])), base: BASE, body: BODY });
+  eq('no Targets value: today falls back to its own row (853 eaten)', hero(lost).eaten, '853');
+  lost.w.close();
+
+  // Past the burn on the new method: the one number is the surplus, adjustment and all.
+  const over = await boot({ daily: daily(hist.concat([Object.assign({}, today, { cal: 1945,
+    notes: '- chicken rice (520 kcal, P30 F18 C60, estimate)\n- nasi lemak (1170 kcal, P30 F60 C120, estimate)\n- protein shake (255 kcal, P33 F5 C20, label)' })])),
+    base: BASE, body: BODY, targets: T15 });
+  // 15% x (520 + 1,170) = 253.5 -> 254 (rounded half up); eaten 2,199; 2,199 - 1,920 = 279
+  eq('the surplus includes the adjustment', [hero(over).num, hero(over).cap], ['279', 'surplus']);
+  over.w.close();
+}
+
+console.log('\n=== the scale check on the adjustment for estimated meals ===');
+{
+  /* Fifty days to yesterday, all on the new method at 15%, 5,000 steps at
+   * 80 kg = 160 of activity, counted in full: 1672 + 160 = 1,832. Each day
+   * logs 1,822: 1,000 of hawker food and 822 from labels, so 150 is added and
+   * NutriBoii counts 1,832 - 1,972 = a surplus of 140.
+   *   weight flat:      the real intake was the burn, 1,832; only 10 a day
+   *                     went unlogged: 10 / 1,000 = 1%. Set it to 1.
+   *   gaining 0.02/day: 154 a day more eaten than burned: 1,832 + 154 - 1,822
+   *                     = 164 unlogged, 16.4% of the estimates: within 2 of
+   *                     15, so the weight agrees. */
+  const run = async (opts) => {
+    const rows = [], body = [BODY_HEAD];
+    for (let i = 0; i < 50; i++) {
+      const date = new Date(Date.UTC(2026, 9, 4 - 49 + i)).toISOString().slice(0, 10);
+      const isNew = i >= (opts.oldDays || 0);
+      rows.push({ date, cal: 1822, steps: 5000, bmr: 1672, adj: isNew ? 15 : '',
+                  notes: '- hawker lunch (1000 kcal, P40 F40 C100, estimate)\n- home dinner (822 kcal, P60 F20 C90, label)' });
+      body.push(bodyRow(date, (80 + (opts.gain || 0) * i).toFixed(2), '7:30 AM'));
+    }
+    const app = await boot({ daily: daily(rows), base: BASE, body: body.join('\n'),
+      targets: 'Key,Value,Unit,Notes\nactivity_factor_pct,62,%,\nestimate_adjust_pct,15,%,' });
+    click(app, '[data-view="trends"]');
+    const c = [...app.d.querySelectorAll('#view-trends .cell')].find(x => /Your weight says/.test(T(x)));
+    const out = T(c.querySelector('.sub'));
+    app.w.close();
+    return out;
+  };
+  let s = await run({});
+  eq('flat weight: NutriBoii is too strict, and says what to set',
+     [/^Outside the range: NutriBoii is too strict by 140 kcal a day\. NutriBoii counted a surplus of 140 a day/.test(s),
+      / Estimated meals are counted 15%, chain meals 5% higher \(estimate_adjust_pct in the Targets tab\)\. To match your weight, set estimate_adjust_pct to 1 \(now 15\)\.$/.test(s)],
+     [true, true]);
+  s = await run({ gain: 0.02 });
+  eq('gaining as the log says: the weight agrees with 15%', / Your weight agrees with that\.$/.test(s), true);
+  // the first 20 days before the switch: only 30 on the new method, too few to set it by
+  s = await run({ oldDays: 20 });
+  eq('days before the switch are named, and the recommendation waits for 42 days',
+     / 20 of these days are from before that, with activity counted at 62%\. What your weight supports for it needs 42 days on this method: 30 so far\.$/.test(s), true);
 }
 
 console.log('\n=== scans: asked about after three weeks, quiet before; fresh data warns of nothing ===');
