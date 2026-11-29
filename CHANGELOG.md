@@ -58,9 +58,11 @@ Targets tab) says so under **To apply**.
 Commits: pull request #3.
 To apply, in this order:
 
-1. Redeploy `api.gs`: paste, save, then Manage deployments → ✏️ → Version:
-   New version, on **every** active deployment (the phone's and the one the
-   Inbox trigger runs are both this file).
+1. Redeploy `api.gs`: paste, save, then Deploy → Manage deployments → ✏️ →
+   Version: New version, on **every** active deployment in the list (there
+   were three on 16 Nov; the phone's sync posts to one of them, and any left
+   on an old version would keep writing with the old code). Saving alone is
+   enough for the Inbox: its one-minute trigger runs the saved code.
 2. Merge the pull request (the dashboard goes live within ten minutes).
 3. Add `estimate_adjust_pct` = `15` to the Targets tab. This is the switch:
    today goes onto the new method at the next write; days before stay on
