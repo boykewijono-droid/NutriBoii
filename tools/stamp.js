@@ -10,7 +10,10 @@ const crypto = require('crypto');
 
 const root = path.join(__dirname, '..');
 const h = crypto.createHash('sha256');
-['assets/styles.css', 'assets/config.js', 'assets/app.js'].forEach(f => h.update(fs.readFileSync(path.join(root, f))));
+// LF only, so a Windows checkout (core.autocrlf, CRLF on disk) stamps the same
+// hash as the committed LF files.
+['assets/styles.css', 'assets/config.js', 'assets/app.js'].forEach(f =>
+  h.update(fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n')));
 const v = h.digest('hex').slice(0, 8);
 
 const file = path.join(root, 'index.html');

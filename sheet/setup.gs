@@ -41,11 +41,13 @@ var DAILY_COLS = [
   ['ExerciseCal',  'int',    'Samsung Health workout calories, as it reports them. Written by the phone sync.'],
   ['BMR',          'int',    'Latest InBody BMR. Blank = dashboard uses newest Baselines row.'],
   ['TDEE',         'int',    'Burned: BMR + workouts less their resting minutes + steps outside workouts x 0.0004 x morning weight.'],
-  ['Deficit',      'int',    'TDEE - Cal_Eaten. Blank = dashboard computes it.'],
+  ['Deficit',      'int',    'TDEE - (Cal_Eaten + EstAdjKcal). Blank = dashboard computes it.'],
   ['GymDay',       'text',   'Yes or No. A split name such as "Day 3" also works.'],
   ['Notes',        'text',   'Free text. Name the foods when fat goes over \u2014 the dashboard surfaces them.'],
   ['ExerciseMin',  'int',    'How long the day\'s workouts ran. Written by the phone sync.'],
-  ['WorkoutSteps', 'int',    'Steps taken during workouts, already inside their calories. Written by the phone sync.']
+  ['WorkoutSteps', 'int',    'Steps taken during workouts, already inside their calories. Written by the phone sync.'],
+  ['EstAdjPct',    'dec',    'The adjustment for estimated meals this day was given (estimate_adjust_pct). Blank = the day uses activity_factor_pct instead. Written by the API.'],
+  ['EstAdjKcal',   'int',    'Kcal added for estimated meals: EstAdjPct% of estimate meals + a third of that on chain meals. Written by the API.']
 ];
 
 var BASE_COLS = [
@@ -65,7 +67,10 @@ var TGT_ROWS = [
   ['fat_red_g',         80, 'g',  'Above this, fat shows RED. A hard line made 72g look as bad as 118g.'],
   ['deficit_goal_pct',  15, '%',  'Planned deficit. Calorie target = the day\'s burn less this %, never below BMR.'],
   ['bodyfat_goal_pct',  15, '%',  'The goal. Drives the "weeks to goal" projection.'],
-  ['activity_factor_pct', 100, '%', 'Share of the workout and step calories to count. The Health Report says what your weight supports.'],
+  // estimate_adjust_pct is deliberately NOT a default: 0 would mean "full
+  // activity, nothing added", the most generous setting there is. Add it by
+  // hand once the Health Report's scale check says what your weight supports.
+  ['activity_factor_pct', 100, '%', 'Share of the workout and step calories to count, on days without estimate_adjust_pct.'],
   ['bmr_fallback',    1672, 'kcal', 'Only used if the Baselines tab is empty.']
 ];
 

@@ -21,7 +21,8 @@ const OLD_HDR = ['Date','DayType','Calories','Protein_g','Fat_g','Carbs_g','Step
 /* ...and as the API leaves it: two renamed, two appended. `row()` reads by
  * position with these names. */
 const DAILY_HDR = ['Date','DayType','Cal_Eaten','Protein_g','Fat_g','Carbs_g','Steps',
-  'ActiveCal','ExerciseCal','BMR','TDEE','Deficit','GymDay','Notes','ExerciseMin','WorkoutSteps'];
+  'ActiveCal','ExerciseCal','BMR','TDEE','Deficit','GymDay','Notes','ExerciseMin','WorkoutSteps',
+  'EstAdjPct','EstAdjKcal'];
 const BASE_HDR = ['Date','Weight_kg','BodyFat_pct','BodyFatMass_kg','SkeletalMuscle_kg','BMR','Notes'];
 
 function makeSheet(name, header) {
@@ -576,12 +577,37 @@ console.log('\n=== an old sheet is brought up to date in place ===');
   const h = w.sheets['Daily Log']._grid[0];
   eq('Calories is now Cal_Eaten', h[2], 'Cal_Eaten');
   eq('TDEE_Target is now TDEE', h[10], 'TDEE');
-  eq('two columns appended', [h[14], h[15]], ['ExerciseMin', 'WorkoutSteps']);
-  eq('the sheet was widened to hold them', w.sheets['Daily Log']._maxCols, 16);
+  eq('four columns appended', [h[14], h[15], h[16], h[17]], ['ExerciseMin', 'WorkoutSteps', 'EstAdjPct', 'EstAdjKcal']);
+  eq('the sheet was widened to hold them', w.sheets['Daily Log']._maxCols, 18);
   const y = row(w, YEST);
   eq('existing data did not move', [y.Cal_Eaten, y.Steps, y.ExerciseCal, y.GymDay, y.Notes], [2000, 13676, 449, 'Yes', 'kept']);
   call(w, payload({ steps: [stepsDay(TODAY, 10, 1500)] }));
-  eq('running it again changes nothing', w.sheets['Daily Log']._grid[0].slice(0, 16).join(','), DAILY_HDR.join(','));
+  eq('running it again changes nothing', w.sheets['Daily Log']._grid[0].slice(0, 18).join(','), DAILY_HDR.join(','));
+}
+
+/* The hourly sync rewrites yesterday and today. It must leave each day on the
+ * method its own row says: 10,000 steps at 75.9 kg is 303.6 of activity,
+ *   counted in full:   1672 + 303.6         = 1,976
+ *   at 62%:            1672 + 303.6 x 0.62  = 1672 + 188.2 = 1,860
+ * and 15% of a 520 kcal hawker meal is 78. */
+console.log('\n=== the sync keeps each day on its own method ===');
+{
+  const w = world();
+  w.sheets['Targets'] = makeSheet('Targets', ['Key', 'Value', 'Unit', 'Notes']);
+  w.sheets['Targets'].getRange(2, 1, 2, 4).setValues([['activity_factor_pct', 62, '%', ''], ['estimate_adjust_pct', 15, '%', '']]);
+  const before = shift(TODAY, -2), meal = '- chicken rice (520 kcal, P30 F18 C60, estimate)';
+  w.sheets['Daily Log'].getRange(1, 1, 1, 18).setValues([DAILY_HDR]);
+  // two days ago: before the switch, no stamp. Yesterday: on the new method.
+  w.sheets['Daily Log'].getRange(2, 1, 2, 18).setValues([
+    [before, '', 520, 30, 18, 60, '', '', '', 1672, '', '', '', meal, '', '', '', ''],
+    [YEST,   '', 520, 30, 18, 60, '', '', '', 1672, '', '', '', meal, '', '', 15, '']]);
+  call(w, payload({ steps: [stepsDay(before, 24, 10000), stepsDay(YEST, 24, 10000), stepsDay(TODAY, 9, 10000)] }));
+  const b = row(w, before), y = row(w, YEST), t = row(w, TODAY);
+  eq('the day before the switch stays on 62%, nothing added',
+     [b.TDEE, b.Deficit, b.EstAdjPct, b.EstAdjKcal], [1860, 1860 - 520, '', '']);
+  eq('yesterday keeps its 15%: full activity, 78 added',
+     [y.TDEE, y.Deficit, y.EstAdjPct, y.EstAdjKcal], [1976, 1976 - 520 - 78, 15, 78]);
+  eq('today\'s new row is stamped by the sync that makes it', [t.TDEE, t.EstAdjPct], [1976, 15]);
 }
 
 
