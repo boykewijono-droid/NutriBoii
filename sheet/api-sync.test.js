@@ -43,6 +43,7 @@ function makeSheet(name, header) {
     getMaxRows: () => Math.max(grid.length, 1000),
     insertRowsAfter: () => {},
     hideSheet: () => { s._hidden = true; },
+    deleteRow: (r) => { grid.splice(r - 1, 1); },
     setFrozenRows: () => s,
     getRange: (r, c, nr, nc) => {
       nr = nr || 1; nc = nc || 1;
@@ -644,19 +645,22 @@ console.log('\n=== the daily scale: weight and body fat land in their own tab ==
 }
 
 
-console.log('\n=== an InBody scan is not a daily weigh-in ===');
+console.log('\n=== from the InBody H30 on, an InBody reading is the day\'s weigh-in ===');
 {
-  // The InBody app pushes each scan into Health Connect. Those measurements
-  // are already in Baselines; repeating them as weigh-ins made two scans look
-  // like a daily trend, and labelled them as coming from a scale.
+  // Until 28 Nov 2026 InBody scans were an occasional gym visit and stayed out
+  // of the Body Log. Since 5 Dec he weighs on his own InBody H30 and the Mi
+  // scale is retired, so the InBody app's reading is the daily weigh-in.
   const INBODY = 'com.inbody2014.inbody', ZEPP = 'com.xiaomi.hm.health';
   const w = world();
   const r = call(w, payload({
     weight: [{ kilograms: 75.9, time: at(TODAY, 18.7), metadata: md(INBODY) }],
     body_fat: [{ percentage: 20.6, time: at(TODAY, 18.7), metadata: md(INBODY) }],
   }));
-  eq('nothing written, so no Body Log tab is even created', !!w.sheets['Body Log'], false);
-  eq('and the reply says there was no weigh-in', r.body, null);
+  const bl = w.sheets['Body Log']._grid.slice(1).find(x => String(x[0]).slice(0, 10) === TODAY);
+  eq('it lands in the Body Log, with its source and time', [bl[1], bl[2], bl[7], bl[8]],
+     [75.9, 20.6, INBODY, TODAY + ' 6:42 PM']);
+  eq('the old 9-column Body Log gains its Device column', w.sheets['Body Log']._grid[0][9], 'Device');
+  eq('and the reply lists it as a weigh-in', Object.keys(r.body || {}), [TODAY]);
 
   const w2 = world();
   call(w2, payload({
@@ -664,7 +668,7 @@ console.log('\n=== an InBody scan is not a daily weigh-in ===');
              { kilograms: 76.2, time: at(TODAY, 7.2), metadata: md(ZEPP) }],
   }));
   const row2 = w2.sheets['Body Log']._grid.slice(1).find(x => String(x[0]).slice(0, 10) === TODAY);
-  eq('the real scale reading is kept, the scan ignored', [row2[1], row2[7]], [76.2, ZEPP]);
+  eq('two scales on one day: the MORNING reading is the weigh-in', [row2[1], row2[7]], [76.2, ZEPP]);
 }
 
 
@@ -687,9 +691,160 @@ console.log('\n=== an InBody scan writes its own Baselines row ===');
   eq('BMR converted from watts back to kcal a day', b[5], 1700);
   eq('fat mass left for the dashboard to derive', b[3], '');
   eq('skeletal muscle left alone: Health Connect cannot carry it', b[4], '');
-  eq('and it says where it came from', b[6], 'from the InBody app');
+  eq('and it says when, and where it came from', b[6], '6:42 PM, from the InBody app');
   eq('the reply reports the scan', r.scan && r.scan[TODAY] && r.scan[TODAY].bmr, 1700);
-  eq('it is still not a daily weigh-in: no Body Log', !!w.sheets['Body Log'], false);
+  eq('and it is the day\'s weigh-in too', !!w.sheets['Body Log'], true);
+}
+
+/* A scale at home means scans after meals. The morning one is the scan and
+ * the weigh-in; an evening one, arriving alone in a later sync, must not
+ * replace it - and if the morning one arrives second, it takes over. */
+console.log('\n=== one scan a day: the morning one ===');
+{
+  const INBODY = 'com.inbody2014.inbody';
+  const W = k => k * 4184 / 86400;
+  const scan = (h, kg, bf, bmr, dev) => {
+    const m = Object.assign(md(INBODY), dev ? { device: dev } : {});
+    return { weight: [{ kilograms: kg, time: at(TODAY, h), metadata: m }],
+             body_fat: [{ percentage: bf, time: at(TODAY, h), metadata: m }],
+             basal_metabolic_rate: [{ watts: W(bmr), time: at(TODAY, h), metadata: m }] };
+  };
+  const base = w => w.sheets['Baselines']._grid.slice(1).find(x => String(x[0]).slice(0, 10) === TODAY);
+  const body = w => w.sheets['Body Log']._grid.slice(1).find(x => String(x[0]).slice(0, 10) === TODAY);
+  const H30 = { manufacturer: 'InBody', model: 'H30', type: 'scale' };
+
+  const w = world();
+  call(w, payload(scan(7.5, 75.4, 19.6, 1680, H30)));          // 7:30 AM
+  call(w, payload(scan(19.25, 76.5, 20.8, 1679, H30)));        // 7:15 PM, after dinner
+  eq('the evening scan does not replace the morning one in Baselines',
+     [base(w)[1], base(w)[2], base(w)[5], base(w)[6]], [75.4, 19.6, 1680, '7:30 AM, from the InBody app · InBody H30']);
+  eq('nor in the Body Log', [body(w)[1], body(w)[8], body(w)[9]], [75.4, TODAY + ' 7:30 AM', 'InBody H30']);
+  call(w, payload({ steps: [stepsDay(TODAY, 20, 3000)] }));   // the day's row, made by the sync
+  eq('today\'s BMR is the morning scan\'s (1,680), not the evening one\'s', row(w, TODAY).BMR, 1680);
+
+  const w2 = world();
+  call(w2, payload(scan(19.25, 76.5, 20.8, 1679)));            // evening first
+  call(w2, payload(scan(7.5, 75.4, 19.6, 1680)));              // the morning one arrives later
+  eq('a morning scan arriving second takes over', [base(w2)[1], base(w2)[6]], [75.4, '7:30 AM, from the InBody app']);
+  eq('no device named: none shown', body(w2)[9], '');
+
+  const w3 = world();
+  call(w3, payload({ weight: [{ kilograms: 75.9, time: at(TODAY, 8), metadata: Object.assign(md(INBODY), { device: { model: 'H30' } }) }] }));
+  eq('a model with no maker is shown as sent', body(w3)[9], 'H30');
+}
+
+/* Deleting a scan: from the Health Report or through Chat. Health Connect
+ * keeps the record and the hourly sync re-sends two days, so a row deleted
+ * from the sheet alone would come straight back. */
+console.log('\n=== a deleted scan stays deleted ===');
+{
+  const INBODY = 'com.inbody2014.inbody', ZEPP = 'com.xiaomi.hm.health';
+  const W = k => k * 4184 / 86400;
+  const ev = { weight: [{ kilograms: 76.5, time: at(YEST, 19.25), metadata: md(INBODY) }],
+               body_fat: [{ percentage: 20.8, time: at(YEST, 19.25), metadata: md(INBODY) }],
+               basal_metabolic_rate: [{ watts: W(1679), time: at(YEST, 19.25), metadata: md(INBODY) }] };
+  const has = (w, tab, d) => !!w.sheets[tab] && w.sheets[tab]._grid.slice(1).some(x => String(x[0]).slice(0, 10) === d);
+  const w = world();
+  call(w, payload(ev));
+  eq('the after-dinner scan arrived in both tabs', [has(w, 'Baselines', YEST), has(w, 'Body Log', YEST)], [true, true]);
+
+  eq('refused without confirm=yes', call(w, undefined, { action: 'deletescan', date: YEST }).ok, false);
+  const r = call(w, undefined, { action: 'deletescan', date: YEST, confirm: 'yes' });
+  eq('deleted from both tabs', [r.ok, has(w, 'Baselines', YEST), has(w, 'Body Log', YEST)], [true, false, false]);
+  eq('and says so', r.summary, 'Deleted the ' + YEST + ' scan and weigh-in (76.5 kg). That reading will not be imported again.');
+  const del = w.sheets['Deleted']._grid;
+  eq('the Deleted tab records it, to the minute', [del[0].slice(0, 5), del[1].slice(0, 4)],
+     [['Date', 'Measured', 'Weight_kg', 'Removed', 'Deleted'], [YEST, YEST + ' 7:15 PM', 76.5, 'scan + weigh-in']]);
+
+  call(w, payload(ev));
+  eq('the next sync re-sends it: it does not come back', [has(w, 'Baselines', YEST), has(w, 'Body Log', YEST)], [false, false]);
+  call(w, payload({ weight: [{ kilograms: 75.6, time: at(YEST, 21), metadata: md(INBODY) }] }));
+  eq('another reading that day still counts', has(w, 'Body Log', YEST), true);
+
+  // Deleting what is already gone - a second tap, a second phone, a Chat
+  // retry - is a no-op. It used to keep the whole day out, so a fresh
+  // morning re-scan could never land (found in review, 6 Dec 2026).
+  const wa = world();
+  call(wa, payload(ev));
+  call(wa, undefined, { action: 'deletescan', date: YEST, confirm: 'yes' });
+  const again = call(wa, undefined, { action: 'deletescan', date: YEST, confirm: 'yes' });
+  eq('deleting it again changes nothing', [again.ok, again.summary, wa.sheets['Deleted']._grid.slice(1).filter(x => x[0]).length],
+     [true, 'Nothing on ' + YEST + ' to delete.', 1]);
+  call(wa, payload({ weight: [{ kilograms: 75.3, time: at(YEST, 7.75), metadata: md(INBODY) }] }));
+  eq('...and a morning re-scan that day still lands', has(wa, 'Baselines', YEST) && has(wa, 'Body Log', YEST), true);
+
+  // a day deleted by hand from the sheet: keep it out only when asked
+  const w2 = world();
+  const r2 = call(w2, undefined, { action: 'deletescan', date: YEST, confirm: 'yes', allday: 'yes' });
+  eq('allday=yes records the whole day', [r2.ok, r2.summary, w2.sheets['Deleted']._grid[1].slice(0, 3)],
+     [true, 'Nothing on ' + YEST + ' to delete. No reading from that day will be imported again.', [YEST, '', '']]);
+  call(w2, payload(ev));
+  eq('...and keeps every reading of that day out', [has(w2, 'Baselines', YEST), has(w2, 'Body Log', YEST)], [false, false]);
+
+  // A scan written before times were recorded: kept out by its weight, so the
+  // day's other readings still count.
+  const w5 = world();
+  w5.sheets['Baselines'].getRange(3, 1, 1, 7).setValues([[YEST, 76.5, 20.8, '', '', 1679, 'from the InBody app']]);
+  const r5 = call(w5, undefined, { action: 'deletescan', date: YEST, confirm: 'yes' });
+  eq('an old scan with no time is kept out by its weight', [r5.summary, w5.sheets['Deleted']._grid[1].slice(0, 3)],
+     ['Deleted the ' + YEST + ' scan (76.5 kg). A reading of 76.5 kg that day will not be imported again.', [YEST, '', 76.5]]);
+  call(w5, payload(ev));
+  eq('...so its re-send stays out, body fat and BMR with it', [has(w5, 'Baselines', YEST), has(w5, 'Body Log', YEST)], [false, false]);
+  call(w5, payload({ weight: [{ kilograms: 75.4, time: at(YEST, 7.5), metadata: md(INBODY) }],
+                     body_fat: [{ percentage: 19.6, time: at(YEST, 7.5), metadata: md(INBODY) }] }));
+  const kept = w5.sheets['Baselines']._grid.slice(1).find(x => String(x[0]).slice(0, 10) === YEST);
+  eq('...while that day\'s morning scan comes in', kept && [kept[1], kept[2]], [75.4, 19.6]);
+
+  // a deleted scan's body fat never starts a weigh-in of its own, even when
+  // the app stamped it a minute after the weight
+  const w6 = world();
+  const split = { weight: [{ kilograms: 75.4, time: at(YEST, 7.5 + 59 / 3600), metadata: md(INBODY) }],
+                  body_fat: [{ percentage: 19.6, time: at(YEST, 7.5 + 61 / 3600), metadata: md(INBODY) }] };
+  call(w6, payload(split));
+  call(w6, undefined, { action: 'deletescan', date: YEST, confirm: 'yes' });
+  call(w6, payload(split));
+  eq('a weigh-in is never started from body fat alone', has(w6, 'Body Log', YEST), false);
+
+  // a Mi scale weigh-in is history, not a scan: deletescan leaves it
+  const w3 = world();
+  call(w3, payload({ weight: [{ kilograms: 76.3, time: at(YEST, 8), metadata: md(ZEPP) }] }));
+  call(w3, undefined, { action: 'deletescan', date: YEST, confirm: 'yes' });
+  eq('a Mi scale weigh-in is left alone', has(w3, 'Body Log', YEST), true);
+
+  // today's BMR follows the scans, so deleting today's moves it back
+  const w4 = world();
+  call(w4, payload({ steps: [stepsDay(TODAY, 9, 1000)],
+    weight: [{ kilograms: 75.4, time: at(TODAY, 7.5), metadata: md(INBODY) }],
+    basal_metabolic_rate: [{ watts: W(1700), time: at(TODAY, 7.5), metadata: md(INBODY) }] }));
+  eq('today took the scan\'s BMR', row(w4, TODAY).BMR, 1700);
+  call(w4, undefined, { action: 'deletescan', date: TODAY, confirm: 'yes' });
+  eq('deleting it puts today back on the scan before (1,672)', row(w4, TODAY).BMR, 1672);
+
+  // ...and so does deleting yesterday's, when today was following it
+  const w7 = world();
+  call(w7, payload({ weight: [{ kilograms: 75.4, time: at(YEST, 7.5), metadata: md(INBODY) }],
+                     basal_metabolic_rate: [{ watts: W(1700), time: at(YEST, 7.5), metadata: md(INBODY) }] }));
+  call(w7, payload({ steps: [stepsDay(TODAY, 9, 1000)] }));
+  eq('today follows yesterday\'s scan (1,700)', row(w7, TODAY).BMR, 1700);
+  call(w7, undefined, { action: 'deletescan', date: YEST, confirm: 'yes' });
+  eq('deleting yesterday\'s puts today back too (1,672)', row(w7, TODAY).BMR, 1672);
+}
+
+/* A scan Chat typed in has no time, so the next sync could not tell a morning
+ * reading from an evening one: an evening scan replaced the morning one in
+ * Baselines while the Body Log kept the morning (found in review, 6 Dec). */
+console.log('\n=== a scan Chat typed in gets the time too ===');
+{
+  const INBODY = 'com.inbody2014.inbody';
+  const w = world();
+  w.sheets['Baselines'].getRange(3, 1, 1, 7).setValues([[TODAY, 75.0, 19.0, '', 34.0, 1690, 'InBody 570 at gym']]);
+  call(w, payload({ weight: [{ kilograms: 75.4, time: at(TODAY, 7.5), metadata: md(INBODY) }] }));
+  call(w, payload({ weight: [{ kilograms: 76.5, time: at(TODAY, 19.25), metadata: md(INBODY) }] }));
+  const b = w.sheets['Baselines']._grid.slice(1).find(x => String(x[0]).slice(0, 10) === TODAY);
+  const bl = w.sheets['Body Log']._grid.slice(1).find(x => String(x[0]).slice(0, 10) === TODAY);
+  eq('Chat\'s words stay, with the time put in front', b[6], '7:30 AM \u00b7 InBody 570 at gym');
+  eq('so the evening scan no longer replaces the morning one, and both tabs agree', [b[1], bl[1]], [75.4, 75.4]);
+  eq('Chat\'s muscle is kept', b[4], 34.0);
 }
 
 console.log('\n=== a scan never blanks what Chat already wrote ===');
@@ -706,7 +861,7 @@ console.log('\n=== a scan never blanks what Chat already wrote ===');
   eq('still one row for that date', rows.length, 1);
   eq('skeletal muscle 34.3 and fat mass 15.6 kept', [rows[0][4], rows[0][3]], [34.3, 15.6]);
   eq('and its BMR untouched, since none arrived', rows[0][5], 1672);
-  eq('no "from the InBody app" note stamped on Chat\'s row', rows[0][6], '');
+  eq('no "from the InBody app" claim on Chat\'s row, only the time', rows[0][6], '6:43 PM');
 }
 
 console.log('\n=== BMR arriving on its own fills a scan, never starts one ===');

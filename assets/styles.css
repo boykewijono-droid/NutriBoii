@@ -223,6 +223,9 @@ main{flex:1;min-width:0;padding:0 var(--pad) 96px}
 .hero-cap{font-size:11.5px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;margin-top:10px;
   color:var(--h-dim)}
 .hero-cap.good{color:var(--h-good)} .hero-cap.caution{color:var(--h-amber)} .hero-cap.bad{color:var(--h-bad)}
+/* "if the burn forecast holds (~1,890 by midnight)": while the day is open,
+   the deficit or surplus above it is a forecast, and says so */
+.hero-fc{margin-top:5px;font-size:11px;color:var(--h-dim);letter-spacing:.02em}
 .hero-aside{text-align:right}
 .hero-aside b{display:block;font-family:var(--f-display);font-size:40px;font-weight:500;line-height:.9;
   letter-spacing:-.03em;font-variant-numeric:tabular-nums}
@@ -233,7 +236,9 @@ main{flex:1;min-width:0;padding:0 var(--pad) 96px}
   font-weight:500;letter-spacing:.12em;text-transform:uppercase;color:var(--h-dim)}
 .hero-eaten b{color:var(--h-fg);font-weight:600;font-size:13px;letter-spacing:0;margin-left:6px}
 
-.tanks{display:flex;gap:6px;margin-top:8px;font-size:10.5px}
+/* 16px between the boxes: at 6px the Burn figure sat against the Surplus box's
+   label and dashed border, and "~1,890" read as 1,899 */
+.tanks{display:flex;gap:16px;margin-top:8px;font-size:10.5px}
 .tank{min-width:0}
 .tank.t1{flex:5 1 0} .tank.t2{flex:3.4 1 0} .tank.t3{flex:1.5 1 0;min-width:48px}
 .tank-box{height:40px;border:1.5px solid var(--h-fg);position:relative}
@@ -524,6 +529,24 @@ td b{font-weight:500}
 .stale{margin:0 0 14px;padding:11px 14px;border:1px solid var(--amber);border-left-width:3px;
   background:var(--paper);font-size:12px;line-height:1.55;color:var(--ink-70)}
 .stale b{color:var(--amber);font-weight:500}
+/* deleting a scan from the Health Report */
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+th.del,td.del{width:1%;padding-left:4px}
+.scan-del{width:28px;height:28px;font-size:17px;line-height:1;color:var(--ink-45);border:1px solid transparent}
+.scan-del:hover,.scan-del:focus-visible{color:var(--flag);border-color:var(--line)}
+.scan-del-panel{margin-top:12px;padding:14px 16px;border:1px solid var(--line);border-left:3px solid var(--flag);
+  background:var(--paper);font-size:12.5px;line-height:1.6;color:var(--ink-70)}
+.scan-del-panel.done{border-left-color:var(--good);color:var(--ink)}
+.scan-del-panel p{margin:0 0 10px}
+.scan-del-panel b{color:var(--ink);font-weight:500}
+.scan-del-panel code{background:var(--paper-2);padding:1px 4px;font-size:11.5px;word-break:break-all}
+.scan-del-panel input{width:100%;font:inherit;font-size:12.5px;padding:10px 12px;margin:8px 0 10px;
+  border:1px solid var(--line);background:var(--ground);color:var(--ink)}
+.scan-del-panel .err{color:var(--flag)}
+.scan-del-panel .btns{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+.scan-del-panel .go{background:var(--flag);color:var(--paper);padding:9px 18px;font-size:12px;letter-spacing:.04em}
+.scan-del-panel .go[disabled]{opacity:.6}
+.scan-del-panel .link{text-decoration:underline;font-size:12px;color:var(--ink-70)}
 .note .meals li{margin:2px 0}
 .note .note-line{display:block;margin-top:8px}
 

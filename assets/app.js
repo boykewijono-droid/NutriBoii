@@ -304,7 +304,7 @@ function buildScale(rows) {
       fatMass: weight != null && bf != null ? weight * bf / 100 : null,
       muscle: num(r.leanmass_kg || r.lean_mass_kg || r.leanmass),
       bone: num(r.bonemass_kg), water: num(r.bodywater_kg), bmi: num(r.bmi),
-      source: str(r.source), measured: str(r.measured)
+      source: str(r.source), measured: str(r.measured), device: str(r.device)
     };
   }).filter(Boolean).sort(function (a, b) { return a.date < b.date ? -1 : 1; });
 }
@@ -426,14 +426,23 @@ function dayActivity(bmr, steps, exCal, exMin, workoutSteps, weight) {
  *  scale. The same rule as cleanMorningWeights() in sheet/api.gs. */
 function cleanMorningWeights(scale) {
   var am = scale.filter(function (r) { return r.weight != null && isMorningStamp(r.measured); })
-    .map(function (r) { return { date: r.date, kg: r.weight }; })
+    .map(function (r) { return { date: r.date, kg: r.weight, source: r.source || '', device: r.device || null }; })
     .sort(function (x, y) { return x.date < y.date ? -1 : x.date > y.date ? 1 : 0; });
-  return am.filter(function (x, i) {
-    var near = am.slice(Math.max(0, i - 3), i).concat(am.slice(i + 1, i + 4))
-      .map(function (y) { return y.kg; }).sort(function (a, b) { return a - b; });
-    var med = near.length ? near[Math.floor(near.length / 2)] : x.kg;
-    return Math.abs(x.kg - med) <= 1.0;
+  // Each reading is judged against the SAME scale's neighbours: the Mi scale
+  // and the InBody H30 read a few hundred grams apart, and the switch from one
+  // to the other (28 Nov to 5 Dec 2026) must not look like an outlier.
+  var bySrc = {}, out = [];
+  am.forEach(function (x) { var k = scaleKey(x.source); (bySrc[k] = bySrc[k] || []).push(x); });
+  Object.keys(bySrc).forEach(function (k) {
+    var same = bySrc[k];
+    same.forEach(function (x, i) {
+      var near = same.slice(Math.max(0, i - 3), i).concat(same.slice(i + 1, i + 4))
+        .map(function (y) { return y.kg; }).sort(function (a, b) { return a - b; });
+      var med = near.length ? near[Math.floor(near.length / 2)] : x.kg;
+      if (Math.abs(x.kg - med) <= 1.0) out.push(x);
+    });
   });
+  return out.sort(function (x, y) { return x.date < y.date ? -1 : x.date > y.date ? 1 : 0; });
 }
 
 /** Was a weigh-in's "Measured" stamp before noon? It is written as
@@ -1473,14 +1482,19 @@ function heroClock() {
  *
  *      before eating      the whole plan        "planned today"
  *      under the plan     plan - eaten          "left in plan"       green
- *      past the plan      burn - eaten          "left before even"   amber
+ *      past the plan      burn - eaten          "deficit"            amber
  *      past the burn      eaten - burn          "surplus"            red
  *
- *  Past the plan it also says how far past, because "45 left before even" on
- *  its own reads like permission to eat 45 more, when the plan said stop at
- *  1,672 — and how far past the plan is the number he asks for. Past the burn
- *  there is one number, the surplus: two red numbers side by side ("+380 past
- *  plan", "160 over burn") made him work out which one mattered. How far past
+ *  Past the plan the number is the day's balance, said as a deficit or a
+ *  surplus. It used to be "5 left before even", and he could not tell whether
+ *  that was a deficit or a surplus, or what "even" was (1 Dec 2026). While
+ *  the day is open the burn is a forecast, so the line under it says so:
+ *  "if the burn forecast holds (~1,890 by midnight)".
+ *
+ *  In deficit but over the plan, it also says how far over, because a small
+ *  deficit on its own reads like permission to eat more, when the plan said
+ *  stop at 1,672. Past the burn there is one number, the surplus: two red
+ *  numbers side by side made him work out which one mattered. How far over
  *  the plan is still in the "?" panel.
  */
 function heroHead(d, t) {
@@ -1492,8 +1506,9 @@ function heroHead(d, t) {
   if (eaten === 0) return { value: plan, caption: 'planned today', cls: '', past: null };
   if (eaten <= plan) return { value: plan - eaten, caption: 'left in plan', cls: 'good', past: null };
   var past = Math.round(eaten - plan);
-  if (eaten <= burn) return { value: burn - eaten, caption: 'left before even', cls: 'caution', past: past };
-  return { value: eaten - burn, caption: 'surplus', cls: 'bad', past: null };
+  var forecast = d.inProgress ? burn : null;
+  if (eaten <= burn) return { value: burn - eaten, caption: 'deficit', cls: 'caution', past: past, forecast: forecast };
+  return { value: eaten - burn, caption: 'surplus', cls: 'bad', past: null, forecast: forecast };
 }
 
 /** The arithmetic, for the panel behind the "?". Everything the headline and
@@ -1536,7 +1551,7 @@ function heroDetails(d, t) {
   rows.push(['plan', nf(plan) + (share < plan ? ' \u00b7 floored' : '')]);
   eatenRows();
   soFar();
-  if (eaten > plan) rows.push(['past plan', '+' + nf(Math.round(eaten - plan))]);
+  if (eaten > plan) rows.push(['over plan', '+' + nf(Math.round(eaten - plan))]);
   var def = Math.round(burn - eaten);
   rows.push(def >= 0 ? ['deficit \u00b7 burn less eaten', '+' + nf(def)]
                      : ['surplus \u00b7 eaten less burn', '+' + nf(-def)]);
@@ -1640,9 +1655,11 @@ function heroProgress(d, t) {
       '<div class="hero-head"><div>' +
         '<div class="hero-num ' + head.cls + '"><b><span data-count="' + Math.round(head.value) + '">' +
           nf(Math.round(head.value)) + '</span></b></div>' +
-        '<div class="hero-cap ' + head.cls + '">' + esc(head.caption) + '</div></div>' +
+        '<div class="hero-cap ' + head.cls + '">' + esc(head.caption) + '</div>' +
+        (head.forecast == null ? '' :
+          '<div class="hero-fc">if the burn forecast holds (~' + nf(head.forecast) + ' by midnight)</div>') + '</div>' +
         (head.past == null ? '' :
-          '<div class="hero-aside ' + head.cls + '"><b>+' + nf(head.past) + '</b><span>past plan</span></div>') +
+          '<div class="hero-aside ' + head.cls + '"><b>' + nf(head.past) + '</b><span>over plan</span></div>') +
       '</div>' +
       '<div class="hero-eaten"><span>Eaten<b>' + nf(eaten) + '</b></span><span>' +
         (d.adjKcal ? 'incl. +' + nf(d.adjKcal) + ' for estimates' : 'kcal') + '</span></div>' +
@@ -1858,8 +1875,41 @@ function weightTrend(pts, start) {
   return { slope: slope, se: Math.sqrt(ss / Math.max(1, n - 2)) / Math.sqrt(sxx) };
 }
 
+/** What to call a scale: "InBody H30" when the reading names its device,
+ *  else the app it came through ("InBody app", "Mi scale via Google Fit"). */
+function scaleName(source, device) { return device || (source ? appName(source) : 'scale'); }
+/** Which scale a reading is from: the InBody, or the scale before it. Grouped
+ *  this way rather than by the exact Source text, so a stray "unknown" or a
+ *  blank hand-typed row cannot split one scale's history in two. */
+function scaleKey(source) { return source === 'com.inbody2014.inbody' ? 'inbody' : 'other'; }
+
+/** Which scale's weigh-ins the check runs on. Two scales are never mixed in
+ *  one trend: they read a few hundred grams apart, and the switch would look
+ *  like a real gain or loss. The newest scale takes over once it has six
+ *  weeks of its own; until then the check stays on the scale before it, and
+ *  says so. */
+function scaleSeries(all) {
+  if (!all.length) return { list: all };
+  var last = all[all.length - 1], key = scaleKey(last.source);
+  var cur = all.filter(function (w) { return scaleKey(w.source) === key; });
+  var older = all.filter(function (w) { return scaleKey(w.source) !== key; });
+  var span = Math.round((parseYMD(last.date) - parseYMD(cur[0].date)) / 86400000) + 1;
+  if (!older.length || (cur.length >= 10 && span >= SCALE_MIN_DAYS) || older.length < 10) return { list: cur };
+  // the old scale is named by the Source most of its readings carry, so a few
+  // odd rows at the end cannot call it "unknown"
+  var count = {}, prev = older[older.length - 1];
+  older.forEach(function (w) { count[w.source] = (count[w.source] || 0) + 1; });
+  Object.keys(count).forEach(function (k) { if (count[k] > (count[prev.source] || 0)) prev = { source: k, device: null }; });
+  return {
+    list: older,
+    handover: { from: scaleName(prev.source, prev.device), to: scaleName(last.source, last.device),
+                since: cur[0].date, days: span }
+  };
+}
+
 function scaleCheck() {
-  var weighIns = cleanMorningWeights(M.scale || []);
+  var series = scaleSeries(cleanMorningWeights(M.scale || []));
+  var weighIns = series.list;
   if (weighIns.length < 10) return { state: 'none', n: weighIns.length };
   // the window: from the first clean weigh-in (at most 90 days back) to the
   // last finished day - today is still eating - or to the last weigh-in if
@@ -1868,8 +1918,8 @@ function scaleCheck() {
   // that ended in October, set against food eaten into November, and printed
   // as one period. Days with no weight behind them judge nothing.
   var end = addDays(M.today, -1);
-  var lastWeighIn = weighIns[weighIns.length - 1].date;
-  if (lastWeighIn < end) end = lastWeighIn;
+  var lastW = weighIns[weighIns.length - 1].date;
+  if (lastW < end) end = lastW;
   var start = weighIns[0].date, floor = addDays(end, -89);
   if (start < floor) start = floor;
   var fed = calendarRange(start, end).map(getDay).filter(function (d) { return d.countable; });
@@ -1919,7 +1969,7 @@ function scaleCheck() {
     estPct: estimateAdjustPct(M.targets), est: est,
     oldDays: withBurn.length - newDays.length,
     days: fed.length, weighIns: pts.length, span: span, start: start, end: end,
-    stopped: end < addDays(M.today, -STALE_WEIGH_DAYS)
+    stopped: end < addDays(M.today, -STALE_WEIGH_DAYS), handover: series.handover || null
   };
 }
 
@@ -1956,7 +2006,12 @@ function scaleCheckCell(c) {
       c.days + ' days. From ' + c.weighIns + ' morning weigh-ins, ' +
       fmtDay(c.start, { weekday: undefined, day: 'numeric', month: 'short' }) + ' to ' +
       fmtDay(c.end, { weekday: undefined, day: 'numeric', month: 'short' }) + '.' +
-      (c.stopped ? ' No weigh-in has arrived since, so it stops there.' : '') +
+      (c.handover
+        ? ' Those weigh-ins are from the ' + c.handover.from + ', which you no longer use. The ' + c.handover.to +
+          ' takes over once it has six weeks of morning weigh-ins: ' + c.handover.days + ' day' +
+          (c.handover.days === 1 ? '' : 's') + ' so far, from ' +
+          fmtDay(c.handover.since, { weekday: undefined, day: 'numeric', month: 'short' }) + '.'
+        : c.stopped ? ' No weigh-in has arrived since, so it stops there.' : '') +
       calibrationNote(c, within) + '</span></div>';
 }
 
@@ -1991,12 +2046,33 @@ function calibrationNote(c, within) {
  * are every two or three weeks, so that one only asks. */
 var STALE_WEIGH_DAYS = 3;
 var STALE_SCAN_DAYS = 21;
+/** The newest weigh-in to arrive, from whichever scale: the Body Log's last
+ *  reading, or an InBody scan in Baselines if that is newer (a scan is a
+ *  weigh-in too since the InBody H30, 5 Dec 2026). */
+function lastWeighIn() {
+  var w = M.scale.length ? M.scale[M.scale.length - 1] : null;
+  var best = w ? { date: w.date, name: scaleName(w.source, w.device), inbody: w.source === 'com.inbody2014.inbody' } : null;
+  for (var i = M.scans.length - 1; i >= 0; i--) {
+    var s = M.scans[i], n = String(s.notes || '');
+    if (!/from the InBody app/i.test(n)) continue;
+    if (!best || s.date > best.date) {
+      var dev = n.match(/·\s*(.+)$/);
+      best = { date: s.date, name: dev ? dev[1].trim() : 'InBody app', inbody: true };
+    }
+    break;
+  }
+  return best;
+}
 function staleNotes(which) {
   var out = [], day = { weekday: undefined, day: 'numeric', month: 'short' };
-  var lastW = M.scale.length ? M.scale[M.scale.length - 1].date : null;
-  if (lastW && daysBetween(lastW, M.today) >= STALE_WEIGH_DAYS) {
-    out.push('<b>No weigh-in has arrived since ' + esc(fmtDay(lastW, day)) + '</b> (' + daysBetween(lastW, M.today) +
-      ' days). If you have weighed in since, the scale’s link to the phone has stopped. Steps are being priced at that last weight.');
+  var lw = lastWeighIn();
+  if (lw && daysBetween(lw.date, M.today) >= STALE_WEIGH_DAYS) {
+    out.push('<b>No weigh-in from the ' + esc(lw.name) + ' has arrived since ' + esc(fmtDay(lw.date, day)) + '</b> (' +
+      daysBetween(lw.date, M.today) + ' days). If you have weighed in since, ' +
+      (lw.inbody
+        ? 'the InBody app’s link to Health Connect has stopped. Last time, clearing the InBody app’s data and linking it again fixed it.'
+        : 'the scale’s link to the phone has stopped.') +
+      ' Steps are being priced at that last weight.');
   }
   var lastS = M.scans.length ? M.scans[M.scans.length - 1].date : null;
   if (which !== 'weigh' && lastS && daysBetween(lastS, M.today) >= STALE_SCAN_DAYS) {
@@ -2435,13 +2511,121 @@ function scanTable() {
       '<td>' + nf(s.fatMass, 1) + '</td>' +
       '<td>' + nf(s.muscle, 1) + '</td>' +
       '<td>' + nf(s.bmr) + '</td>' +
-      '<td class="opt">' + (dw == null ? '<span class="dash">—</span>' : signed(dw, 1)) + '</td></tr>';
+      '<td class="opt">' + (dw == null ? '<span class="dash">—</span>' : signed(dw, 1)) + '</td>' +
+      '<td class="del"><button type="button" class="scan-del" data-act="delScan" data-date="' + s.date + '" ' +
+        'aria-label="Delete the ' + esc(fmtDay(s.date, { weekday: undefined, day: 'numeric', month: 'short' })) + ' scan">×</button></td></tr>';
   }).join('');
   return '<div class="sec"><div class="sec-head"><h2>Scan history</h2><span class="lbl">InBody · Baselines tab</span></div>' +
     // A phone drops the units from the two widest headers so the BMR column
     // fits beside the rest without the table scrolling sideways.
     '<div class="tw"><table><thead><tr><th>Date</th><th>Weight<span class="h-unit"> kg</span></th><th>Fat %</th><th>Fat kg</th>' +
-    '<th>Muscle<span class="h-unit"> kg</span></th><th>BMR</th><th class="opt">Δ weight</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
+    '<th>Muscle<span class="h-unit"> kg</span></th><th>BMR</th><th class="opt">Δ weight</th><th class="del"><span class="sr">Delete</span></th>' +
+    '</tr></thead><tbody>' + rows + '</tbody></table></div>' +
+    '<div id="scanDel">' + scanDelPanel() + '</div></div>';
+}
+
+/* --- deleting a scan ---------------------------------------------------
+ * A scan he does not trust - taken after a meal - comes out of the scan
+ * history and the weigh-ins, and the sheet remembers it so no sync brings it
+ * back (deleteScan in sheet/api.gs). The page only reads the sheet; writing
+ * needs the API's address and token, which must never be in this public code.
+ * So the first delete on a phone asks for the HC Webhook app's own address,
+ * which carries both, and keeps it in that phone's browser only. */
+var API_KEY = 'nutriboii.api';
+var scanDel = null;            // { date, busy, msg, done }
+function savedApi() {
+  try {
+    var v = JSON.parse(localStorage.getItem(API_KEY) || 'null');
+    return v && v.url && v.token ? v : null;
+  } catch (e) { return null; }
+}
+/** "https://script.google.com/macros/s/<id>/exec?token=<t>&action=sync" ->
+ *  { url, token }; null for anything else. */
+function parseApi(raw) {
+  var m = String(raw || '').trim()
+    .match(/^(https:\/\/script\.google\.com\/(?:a\/[^/]+\/)?macros\/s\/[A-Za-z0-9_-]+\/exec)\?(?:[^#]*&)?token=([^&#\s]+)/);
+  if (!m) return null;
+  var token;
+  try { token = decodeURIComponent(m[2]); } catch (e) { token = m[2]; }
+  return { url: m[1], token: token };
+}
+function scanDelPanel() {
+  if (!scanDel) return '';
+  if (scanDel.done) return '<div class="scan-del-panel done" role="status">' + esc(scanDel.msg) + '</div>';
+  var s = null;
+  for (var i = 0; i < M.scans.length && !s; i++) if (M.scans[i].date === scanDel.date) s = M.scans[i];
+  if (!s) return '';
+  var api = savedApi(), when = fmtDay(s.date, { weekday: undefined, day: 'numeric', month: 'short', year: 'numeric' });
+  var what = [s.weight != null ? nf(s.weight, 1) + ' kg' : null, s.bf != null ? nf(s.bf, 1) + '% body fat' : null]
+    .filter(Boolean).join(', ');
+  return '<div class="scan-del-panel" role="region" aria-label="Delete a scan">' +
+    '<p><b>Delete the scan of ' + esc(when) + '</b>' + (what ? ' (' + esc(what) + ')' : '') + '? It comes out of the ' +
+      'scan history and the weigh-ins, and no sync will bring it back. Your BMR on days already finished stays as it was.</p>' +
+    (api ? '' :
+      '<label for="apiAddr">This phone is not connected for deleting yet. Open the <b>HC Webhook</b> app, copy its webhook ' +
+      'address (it starts <code>https://script.google.com/macros/s/</code> and contains <code>token=</code>), and paste it ' +
+      'here. It is kept on this phone only.</label>' +
+      '<input id="apiAddr" type="url" autocomplete="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec?token=…">') +
+    (scanDel.msg ? '<p class="err" role="alert">' + esc(scanDel.msg) + '</p>' : '') +
+    '<div class="btns"><button type="button" class="go" data-act="delScanGo"' + (scanDel.busy ? ' disabled' : '') + '>' +
+      (scanDel.busy ? 'Deleting…' : 'Delete') + '</button>' +
+      '<button type="button" class="link" data-act="delScanCancel">Cancel</button>' +
+      (api ? '<button type="button" class="link" data-act="apiForget">Disconnect this phone</button>' : '') + '</div>' +
+  '</div>';
+}
+function paintScanDel() {
+  var host = document.getElementById('scanDel');
+  if (host) host.innerHTML = scanDelPanel();
+  var input = document.getElementById('apiAddr');
+  if (input && scanDel && !scanDel.busy) input.focus();
+}
+/** Read the sheet again after a write. A load already running read it before
+ *  the write, so wait for it and load again rather than skip. lastLoad is left
+ *  alone: a failed reload then keeps the page as it was, instead of replacing
+ *  it with "Cannot read the Sheet". */
+function reloadAfterWrite() {
+  if (loading) return new Promise(function (res) { setTimeout(res, 250); }).then(reloadAfterWrite);
+  return load();
+}
+function deleteScanNow() {
+  if (!scanDel || scanDel.busy) return;
+  var api = savedApi();
+  if (!api) {
+    var input = document.getElementById('apiAddr');
+    api = parseApi(input && input.value);
+    if (!api) {
+      scanDel.msg = 'That is not the HC Webhook address. It should start https://script.google.com/macros/s/ and contain token=.';
+      return paintScanDel();
+    }
+    try { localStorage.setItem(API_KEY, JSON.stringify(api)); } catch (e) {}
+  }
+  var date = scanDel.date;
+  scanDel.busy = true; scanDel.msg = '';
+  paintScanDel();
+  return fetch(api.url + '?token=' + encodeURIComponent(api.token) + '&action=deletescan&date=' + date +
+               '&confirm=yes&format=json')
+    .then(function (r) { return r.text(); })
+    .then(function (t) {
+      var o;
+      try { o = JSON.parse(t); } catch (e) { throw new Error('the reply was not what NutriBoii expected'); }
+      if (!o.ok) throw new Error(o.error || 'not deleted');
+      scanDel = { date: date, done: true, msg: o.summary || 'Deleted.' };
+      paintScanDel();
+      // the "deleted" note clears itself, rather than staying on every repaint
+      setTimeout(function () { if (scanDel && scanDel.done && scanDel.date === date) { scanDel = null; paintScanDel(); } }, 12000);
+      return reloadAfterWrite();
+    })
+    .catch(function (e) {
+      var m = String(e && e.message || e);
+      if (/token/i.test(m)) {
+        try { localStorage.removeItem(API_KEY); } catch (err) {}
+        m = 'The address was not accepted (' + m + '). Copy it again from the HC Webhook app and paste it here.';
+      } else {
+        m = 'Nothing was deleted: ' + m.replace(/.+$/, '') + '. Check the connection and try again.';
+      }
+      scanDel = { date: date, msg: m };
+      paintScanDel();
+    });
 }
 
 /* --- HISTORY ------------------------------------------------------------ */
@@ -2686,6 +2870,14 @@ document.addEventListener('click', function (e) {
     case 'why': return toggleHeroWhy(t);
     case 'adjInfo': return toggleAdjInfo(t);
     case 'closeDay': return closeDay();
+    // while a delete is on its way, other taps wait: no second request, and a
+    // Cancel that would be overwritten by the reply anyway
+    case 'delScan': if (scanDel && scanDel.busy) return; scanDel = { date: t.dataset.date }; return paintScanDel();
+    case 'delScanGo': return deleteScanNow();
+    case 'delScanCancel': if (scanDel && scanDel.busy) return; scanDel = null; return paintScanDel();
+    case 'apiForget':
+      try { localStorage.removeItem(API_KEY); } catch (err) {}
+      return paintScanDel();
     case 'theme': return cycleTheme();
     case 'reconfigure': return showSetup('Currently reading: ' + (sheetId() || 'nothing') + '.');
     case 'resetSheet':
@@ -2706,6 +2898,7 @@ document.addEventListener('click', function (e) {
 document.addEventListener('keydown', function (e) {
   if (e.key === 'Escape' && !$('#daySheet').hidden) closeDay();
   if (e.key === 'Enter' && e.target.dataset && e.target.dataset.day) openDay(e.target.dataset.day);
+  if (e.key === 'Enter' && e.target.id === 'apiAddr') return deleteScanNow();
   if (e.key === 'Enter' && e.target.id === 'sid') {
     var b = document.querySelector('[data-act="saveSheet"]'); if (b) b.click();
   }

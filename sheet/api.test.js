@@ -872,7 +872,7 @@ console.log('\n=== inbox: edit and unlog go through it too, and errors are writt
   ok('rows run in order in one pass: the log, then the edit', rows[0][1] === 'ok' && rows[1][1] === 'ok' &&
      dayRow(sheets).Cal_Eaten === 260, JSON.stringify(rows.map(r => r[1])));
   ok('a refusal is written back with its reason', rows[2][1] === 'error' && /No meal/.test(rows[2][2]), rows[2][2]);
-  ok('delete is not something the inbox will do', rows[3][1] === 'error' && /log, unlog, edit and scan only/.test(rows[3][2]),
+  ok('delete is not something the inbox will do', rows[3][1] === 'error' && /log, unlog, edit, scan and deletescan only/.test(rows[3][2]),
      rows[3][2]);
   ok('and the day survived it', dayRow(sheets).Cal_Eaten === 260, String(dayRow(sheets).Cal_Eaten));
 }

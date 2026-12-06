@@ -298,11 +298,18 @@ version in memory.
 
 ## InBody scans
 
-**Scans now arrive on their own.** The InBody app writes each scan into
-Health Connect, and the phone sync turns it into a `Baselines` row: weight,
-body fat %, and BMR. Read `Baselines` with your Sheets tool to see what arrived, and
-don't re-log a scan he hasn't asked you to. When he
-sends an InBody result screen, add only what the sync cannot:
+**He weighs on his own InBody H30 now** (since 5 Dec 2026); the Mi scale is
+retired. Each H30 reading is both his daily weigh-in (`Body Log`) and a scan
+(`Baselines`).
+
+**Scans arrive on their own.** The InBody app writes each scan into Health
+Connect, and the phone sync turns it into a `Baselines` row (weight, body
+fat %, BMR, and in `Notes` the time and device, like `7:30 AM, from the
+InBody app · InBody H30`) and a `Body Log` row. One scan a day is kept: the
+first before noon, or with none before noon the last, so a scan after a meal
+never replaces the morning one. Read `Baselines` with your Sheets tool to see
+what arrived, and don't re-log a scan he hasn't asked you to. When he sends an
+InBody result screen, add only what the sync cannot:
 
 - **Skeletal muscle** never arrives — Health Connect has no data type for it.
   If he sends the InBody result screen, add it with `action=scan` for that
@@ -315,12 +322,33 @@ sends an InBody result screen, add only what the sync cannot:
 
 If he scans and nothing appears, log the whole scan yourself as below.
 
-When he logs a new scan by hand, append a row to `Baselines`, oldest first:
+**Deleting a scan he doesn't trust** (taken after a meal, or a wrong one):
+he can do it himself from the Health Report's scan history, or ask you. Ask
+first, naming the scan ("Delete the 5 Dec scan, 76.5 kg, 20.8%?"), and on his
+yes append to the Inbox:
 
 ```
-Date | Weight_kg | BodyFat_pct | BodyFatMass_kg | SkeletalMuscle_kg | BMR | Notes
+action=deletescan&date=2026-12-05&confirm=yes&n=pqrxyz
 ```
 
+It removes that day's scan from `Baselines` and its InBody weigh-in from
+`Body Log`, and records it in the `Deleted` tab so no sync brings it back.
+Deleting a day with nothing left to delete changes nothing, so a retry is
+harmless. Only if he says a reading deleted by hand from the sheet keeps
+coming back, add `&allday=yes`: that keeps every reading of that day out.
+Days already finished keep the BMR they had. To undo a deletion, he removes
+its row from the `Deleted` tab and runs HC Webhook's Manual Sync; never undo
+one yourself.
+
+When a scan has to be logged by hand, send it through the Inbox like every
+other write, never as a row in `Baselines`:
+
+```
+action=scan&date=2026-12-06&weight=75.4&bodyFat=19.6&bmr=1680&muscle=34.8&n=wqxzrt
+```
+
+The tab's columns, for reading it:
+`Date | Weight_kg | BodyFat_pct | BodyFatMass_kg | SkeletalMuscle_kg | BMR | Notes`.
 `BodyFatMass_kg` may be left blank — the dashboard derives it from weight x
 body fat %. Two or more scans unlock the "weeks to 15%" projection, which is
 the dashboard's headline number, so this tab matters more than its size
@@ -454,7 +482,8 @@ The Inbox row's result says each number's from and to. If fat drops back within 
 on its own, as with `unlog`.
 
 Other actions: `action=scan` for an InBody row (`weight`, `bodyFat`,
-`fatMass`, `muscle`, `bmr`), also through the Inbox. To read a day back, read
+`fatMass`, `muscle`, `bmr`), and `action=deletescan` to delete one (see
+*InBody scans*), both through the Inbox. To read a day back, read
 the `Daily Log` with your Sheets tool.
 
 ### Logging: ask, then add it to the Inbox
@@ -466,7 +495,7 @@ Sheets** tool instead, into spreadsheet
 `1_8vDpG2dIdTvPrWARYo8M8harF6vg0brcpeLfSkAsnE`, tab `Inbox`.
 
 1. **Ask first, every time.** Before any write (`log`, `unlog`, `edit`,
-   `scan`), show him what will be written, in words, with the source and why,
+   `scan`, `deletescan`), show him what will be written, in words, with the source and why,
    and ask:
    > Lunch: chicken rice, 520 kcal, 32 g protein, 18 g fat, 60 g carbs.
    > Estimate (hawker), so it counts 15% higher. Log it?

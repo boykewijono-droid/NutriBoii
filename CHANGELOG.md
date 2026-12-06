@@ -8,6 +8,58 @@ here in the same commit. A change that needs something done outside the repo
 (redeploying `api.gs`, re-pasting Chat's instructions, a setting in the
 Targets tab) says so under **To apply**.
 
+## 1.12 · 6 Dec 2026
+
+- **The InBody H30 is the daily scale; the Mi scale is retired.** Each H30
+  reading is the day's weigh-in in `Body Log` as well as a scan in
+  `Baselines`. The Mi scale's weigh-ins to 28 Nov stay as history.
+  - One scan a day, **the morning one**: the first before noon, or with none
+    before noon the last. An after-meal scan never replaces it, even when it
+    arrives in a later sync. The time and the device go into the scan's
+    Notes, e.g. "7:30 AM, from the InBody app · InBody H30". `Body Log` gains
+    a Device column by itself.
+  - **The weigh-in warning watches the H30 and names it.** An InBody scan
+    counts as a weigh-in arriving, so the retired Mi scale raises no
+    warning. If the H30 stops, the warning says what fixed it last time.
+  - **The scale check never mixes two scales.** It stays on the Mi scale's
+    weigh-ins until the H30 has six weeks of its own, and says so. Mixed,
+    the switch would read as weight lost: a deficit that never happened.
+  - Steps are priced at the H30's morning weight, and outliers are judged
+    against the same scale's readings.
+- **Delete a scan** from the Health Report: the × on its row in the scan
+  history, or ask Chat (`action=deletescan`). It removes the scan and its
+  weigh-in and lists it in a new **`Deleted`** tab, so no sync brings it
+  back. The first delete on a phone asks for the HC Webhook address, which is
+  kept in that phone's browser only. Days already finished keep their BMR.
+- **Today card:** past the plan the number is said as a **deficit** (amber)
+  or a **surplus** (red), never "left before even". While the day is open, a
+  line says it is a forecast: "if the burn forecast holds (~1,890 by
+  midnight)". "Past plan" is now "over plan". There is more room between the
+  three boxes, so "~1,890" no longer runs into the Surplus label (it read as
+  1,899).
+
+- An independent review before shipping found four real problems, fixed and
+  tested here:
+  - deleting a scan twice used to keep the whole day out;
+  - a scan Chat typed in never got a time, so an evening scan could replace
+    the morning one;
+  - deleting a past day's scan left today on that scan's BMR;
+  - the page could skip its reload after a delete.
+  Chat's instructions no longer tell it to write rows into Baselines directly.
+
+Commits: pull request #5.
+To apply, in this order:
+
+1. Redeploy `api.gs`: paste, save, then Deploy → Manage deployments → ✏️ →
+   Version: New version on the one active deployment.
+2. Merge the pull request.
+3. In HC Webhook: **Manual Sync → Past 7 Days**, once. It rewrites the 5–6 Dec
+   scans with their times and gives them weigh-ins. If the after-dinner 5 Dec
+   scan comes back with it, delete it with the × on the Health Report: from
+   now on that keeps it out for good.
+4. Re-paste Chat's instructions (`sheet/claude-project-instructions.md`).
+5. Optional: delete `Code.gs` in Apps Script, an old copy of the API.
+
 ## 1.11 · 29 Nov 2026
 
 - **Correct the food, not the activity.** The 62% activity adjustment (1.9)
