@@ -105,6 +105,12 @@ works exactly the same with every step here.
 
 ### 3b. The daily scale, if you use one
 
+**Since 5 Dec 2026 the daily scale is an InBody H30, and the Mi scale is
+retired** (its weigh-ins up to 28 Nov stay in `Body Log` as history). The H30
+needs nothing here: it goes through the InBody app, §3c, and each reading is
+both the day's weigh-in in `Body Log` and a scan in `Baselines`. What follows
+is how the Mi scale was connected, kept for the record.
+
 A Mi Body Composition Scale reaches Health Connect through Google Fit: scale →
 Zepp Life → Google Fit → Health Connect. (Not through Samsung Health: Samsung
 shows other apps' data but never passes it on.) In Health Connect, Google Fit
@@ -119,8 +125,11 @@ needs permission to **write** Weight and Body fat, or nothing arrives.
 - The Health Report tab then offers a toggle: **InBody** or **Daily scale**.
 
 **The InBody stays the north star.** A $25 scale's body fat is a trend line,
-not a measurement. Nothing from the scale touches the `Baselines` tab, and the
-pace projection uses InBody scans only.
+not a measurement. Nothing from the Mi scale touches the `Baselines` tab, and
+the pace projection uses InBody scans only. The scale check on the Health
+Report never mixes two scales in one trend (they read a few hundred grams
+apart): it stays on the Mi scale's weigh-ins until the H30 has six weeks of its
+own, and says so.
 
 ### 3c. InBody scans, straight from the InBody app
 
@@ -146,6 +155,26 @@ A scan arriving without a weight never starts a row (BMR switched on later just
 completes the existing one), and a scan never blanks anything Claude Chat
 already wrote. The new BMR applies from the scan's own date: today's row takes
 it as soon as the scan syncs, and days already over keep the BMR they had.
+
+**One scan a day: the morning one.** With a scale at home there are scans
+after meals too. The first scan before noon is the day's scan and weigh-in;
+with none before noon, the last. An evening scan never replaces a morning one,
+even when it arrives in a later sync. The scan's time and, when the InBody app
+names it, the device go into `Notes`: `7:30 AM, from the InBody app · InBody
+H30`.
+
+**Deleting a scan.** Health Report → scan history → **×** on the row, or ask
+Chat. It removes that day's scan from `Baselines` and its InBody weigh-in from
+`Body Log`, and lists it in the **`Deleted`** tab, which the sync checks
+first: Health Connect keeps the record and the hourly sync re-sends two days,
+so without that list a deleted scan would be back within the hour. The first
+delete on a phone asks for the **HC Webhook address** (it holds the API's
+address and token); it is kept in that phone's browser only. A deleted scan is
+kept out by its time, or, for a scan written before times were recorded, by its
+weight that day; deleting something already gone changes nothing. To keep out
+a whole day (a reading deleted by hand from the sheet that keeps coming back),
+ask Chat to add `allday=yes`. To undo a deletion: remove its row from the
+`Deleted` tab, then **Manual Sync → Past 7 Days**.
 
 To seed some history the first time: **Manual Sync → Past 30 Days → Sync Now**.
 
@@ -260,7 +289,9 @@ The app's **Logs** screen shows each post it made.
 
 It has happened twice, and both times nothing failed visibly: an app's link
 into Health Connect lapsed while every switch still showed "on". The
-dashboard warns after 3 days without a weigh-in and 21 days without a scan.
+dashboard warns after 3 days without a weigh-in, naming the scale it last
+heard from (the InBody H30 since 5 Dec 2026; an InBody scan counts as a
+weigh-in), and after 21 days without a scan.
 Find the break by working along the chain, then fix that one link.
 
 **Find it.** Open **Health Connect → Data and access → Body measurements →

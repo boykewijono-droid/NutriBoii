@@ -111,10 +111,11 @@ function handle(e, verb) {
     else if (action === 'scan') out = addScan(p);
     else if (action === 'get')  out = getDay(p);
     else if (action === 'delete') out = deleteDay(p);
+    else if (action === 'deletescan') out = deleteScan(p);
     else if (action === 'unlog') out = unlogMeal(p);
     else if (action === 'edit')  out = editMeal(p);
     else if (action === 'sync') out = hsSync(e);
-    else throw new Error('Unknown action "' + action + '". Use log, unlog, scan, get, edit, delete, sync or ping.');
+    else throw new Error('Unknown action "' + action + '". Use log, unlog, scan, get, edit, delete, deletescan, sync or ping.');
 
     if (out && typeof out === 'object') out.serverTime = nowSGT();
     return asHtml ? htmlReply(out) : jsonReply(out);
@@ -600,7 +601,7 @@ function setUpInbox() {
   Logger.log('Inbox ready: the "' + INBOX_TAB + '" tab exists and processInbox runs every minute.');
 }
 
-var INBOX_ACTIONS = { log: logDay, unlog: unlogMeal, edit: editMeal, scan: addScan };
+var INBOX_ACTIONS = { log: logDay, unlog: unlogMeal, edit: editMeal, scan: addScan, deletescan: deleteScan };
 
 /** "action=log&mealNote=kopi%20c%20%2B%20toast&n=x" -> its parameters, read
  *  exactly as a link's would be: '+' is a space, %2B a plus. A whole link
@@ -649,7 +650,7 @@ function processInbox() {
           var p = inboxParams(req);
           var action = String(p.action || '').toLowerCase();
           var fn = INBOX_ACTIONS[action];
-          if (!fn) throw new Error('The inbox runs log, unlog, edit and scan only (got "' + (action || 'no action') + '").');
+          if (!fn) throw new Error('The inbox runs log, unlog, edit, scan and deletescan only (got "' + (action || 'no action') + '").');
           var out = fn(p);
           status = 'ok';
           result = (out && out.summary) || 'Done.';
@@ -1173,31 +1174,82 @@ function hsSync(e) {
   } finally { lock.releaseLock(); }
 }
 
-/* --- body measurements: the daily scale ------------------------------- */
-/* A Mi Body Composition Scale reads through Zepp Life and reaches Health
- * Connect the same way the steps do. These are point measurements, not
- * totals, so the rule is ONE reading per day - the first before noon, or
- * with none before noon the last. A second weigh-in never adds to the
- * first, and never displaces a morning one.
+/* --- body measurements: the daily weigh-in ----------------------------- */
+/* Weigh-ins are point measurements, not totals, so the rule is ONE reading per
+ * day: the first before noon, or with none before noon the last. A second
+ * weigh-in never adds to the first, and never displaces a morning one: an
+ * evening reading carries the day's food and water.
  *
- * They are kept in their own tab, well away from `Baselines`: the InBody is
- * the north star for body composition, and a $25 scale's body fat is a trend
- * line, not a measurement to plan against. */
+ * Until 28 Nov 2026 they came from a Mi scale through Zepp Life and Google
+ * Fit, and InBody scans were kept OUT of here: a scan was an occasional visit
+ * to a gym's machine, not a daily weight. From 5 Dec he weighs on his own
+ * InBody H30 and the Mi scale is retired, so the InBody app's readings are
+ * the daily weigh-ins. Each lands here as a weigh-in AND in Baselines as a
+ * scan, and both keep the day's morning reading.
+ *
+ * A reading he deleted (deleteScan) is never brought back by a later sync:
+ * see the Deleted tab. */
 var BODY_TAB = 'Body Log';
 var BODY_HEAD = ['Date', 'Weight_kg', 'BodyFat_pct', 'LeanMass_kg', 'BoneMass_kg',
-                 'BodyWater_kg', 'BMI', 'Source', 'Measured'];
+                 'BodyWater_kg', 'BMI', 'Source', 'Measured', 'Device'];
 var BODY_MAP = {
   date: [1, false], weightkg: [2, true], bodyfatpct: [3, true], leanmasskg: [4, true],
   bonemasskg: [5, true], bodywaterkg: [6, true], bmi: [7, true],
-  source: [8, false], measured: [9, false]
+  source: [8, false], measured: [9, false], device: [10, false]
 };
 var BODY_FIELD = { weight: 'weightkg', bodyfat: 'bodyfatpct', lean: 'leanmasskg',
                    bone: 'bonemasskg', water: 'bodywaterkg', bmi: 'bmi' };
-/* Apps whose body measurements are NOT daily weigh-ins. The InBody app pushes
- * each scan into Health Connect, and those are already in `Baselines` as the
- * measurements everything is planned against — repeating them here would make
- * two InBody readings look like a daily trend. */
-var BODY_IGNORE = ['com.inbody2014.inbody'];
+
+/** "2026-12-06 7:42 AM", Singapore time: how a reading's moment is written,
+ *  in the Body Log's Measured column and in the Deleted tab alike. */
+function hsMeasured(ms) {
+  return Utilities.formatDate(new Date(ms), 'Asia/Singapore', 'yyyy-MM-dd h:mm a');
+}
+/** Minutes past midnight in Singapore (no daylight saving, so +8h is exact). */
+function hsSgtMinutes(ms) {
+  return Math.floor(((ms + 8 * 3600000) % 86400000 + 86400000) % 86400000 / 60000);
+}
+
+/** Should a reading taken at `ms` replace the one already kept for its day,
+ *  measured at `had` ("2026-12-06 7:42 AM", "7:42 AM", a Date, or blank)?
+ *  A morning reading beats an evening one; between two mornings the earlier
+ *  wins, between two evenings the later. A kept reading with no time on
+ *  record is always replaced. The same reading again (same minute) is
+ *  rewritten, which is harmless. */
+function readingBeats(ms, had) {
+  if (had instanceof Date) had = Utilities.formatDate(had, 'Asia/Singapore', 'h:mm a');
+  var m = String(had == null ? '' : had).match(/(\d{1,2}):(\d{2})\s*([AP]M)/i);
+  if (!m) return true;
+  var hadMin = (+m[1] % 12 + (m[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + +m[2];
+  var mine = hsSgtMinutes(ms), am = mine < 720, hadAm = hadMin < 720;
+  if (am !== hadAm) return am;
+  return am ? mine <= hadMin : mine >= hadMin;
+}
+
+/** The device a reading was taken on, when the app that wrote it says:
+ *  "InBody H30". Health Connect carries manufacturer and model, and HC
+ *  Webhook passes them on as metadata.device. Blank when it does not say. */
+function hsDeviceName(md) {
+  var d = md && md.device;
+  if (!d) return '';
+  var maker = String(d.manufacturer || '').trim(), model = String(d.model || '').trim();
+  if (model && maker && model.toLowerCase().indexOf(maker.toLowerCase()) >= 0) return model;
+  return (maker + ' ' + model).trim();
+}
+
+/** Pick ONE reading per day from records of one kind: the first before noon,
+ *  or with none before noon the last. */
+function hsMorningFirst(list) {
+  var best = {};
+  list.forEach(function (r) {
+    var k = r.date + '|' + r.type, cur = best[k];
+    if (!cur) { best[k] = r; return; }
+    var am = hsSgtHour(r.at) < 12, curAm = hsSgtHour(cur.at) < 12;
+    if (am && (!curAm || r.at < cur.at)) best[k] = r;
+    else if (!am && !curAm && r.at > cur.at) best[k] = r;
+  });
+  return best;
+}
 
 function hsBody(body) {
   var recs = [];
@@ -1208,10 +1260,8 @@ function hsBody(body) {
       var value = Number(valueOf(rec));
       if (isNaN(at) || isNaN(value) || !value) return;
       var md = rec.metadata || {};
-      var origin = String(md.data_origin || md.dataOrigin || 'unknown');
-      if (BODY_IGNORE.indexOf(origin) >= 0) return;
       recs.push({ type: type, at: at, value: value, date: hsSgtDate(String(rec.time)),
-                  origin: origin });
+                  origin: String(md.data_origin || md.dataOrigin || 'unknown'), device: hsDeviceName(md) });
     });
   }
   add('weight',  body.weight,          function (r) { return r.kilograms; });
@@ -1220,21 +1270,10 @@ function hsBody(body) {
   add('bone',    body.bone_mass,       function (r) { return r.kilograms; });
   add('water',   body.body_water_mass, function (r) { return r.kilograms; });
   add('bmi',     body.bmi,             function (r) { return r.value; });
+  recs = hsDropDeleted(recs);
   if (!recs.length) return null;
 
-  // One reading per day and measurement: the FIRST before noon, because a
-  // morning weigh-in is the comparable one - an evening reading carries the
-  // day's food and water. This used to keep the LAST reading, so a morning
-  // weigh-in was replaced by any later one. No morning reading: the last.
-  var best = {};
-  recs.forEach(function (r) {
-    var k = r.date + '|' + r.type, cur = best[k];
-    if (!cur) { best[k] = r; return; }
-    var am = hsSgtHour(r.at) < 12, curAm = hsSgtHour(cur.at) < 12;
-    if (am && (!curAm || r.at < cur.at)) best[k] = r;
-    else if (!am && !curAm && r.at > cur.at) best[k] = r;
-  });
-
+  var best = hsMorningFirst(recs);
   var sh = hsBodySheet();
   var byDate = {};
   Object.keys(best).forEach(function (k) {
@@ -1244,18 +1283,27 @@ function hsBody(body) {
 
   var out = {};
   Object.keys(byDate).sort().forEach(function (date) {
-    var p = {}, latest = null;
+    var p = {}, anchor = null, latest = null;
     byDate[date].forEach(function (r) {
       p[BODY_FIELD[r.type]] = Math.round(r.value * 100) / 100;
+      if (r.type === 'weight') anchor = r;
       if (!latest || r.at > latest.at) latest = r;
     });
-    p.source = latest.origin;
-    p.measured = Utilities.formatDate(new Date(latest.at), 'Asia/Singapore', "yyyy-MM-dd h:mm a");
+    anchor = anchor || latest;
+    // A payload holding only the evening reading must not overwrite the
+    // morning one kept from an earlier sync.
+    var row = findRow(sh, date);
+    // A weigh-in starts its row only with a weight, as a scan does in Baselines.
+    if (p.weightkg == null && !row) return;
+    if (row && !readingBeats(anchor.at, sh.getRange(row, 9).getValue())) return;
+    p.source = anchor.origin;
+    p.measured = hsMeasured(anchor.at);
+    p.device = anchor.device;
     upsert(sh, BODY_MAP, BODY_HEAD.length, date, p);
     out[date] = p;
   });
   sortByDate(sh);
-  return out;
+  return Object.keys(out).length ? out : null;
 }
 
 /* --- InBody scans, from the InBody app itself ------------------------- */
@@ -1265,6 +1313,12 @@ function hsBody(body) {
  * scan's row in Baselines, so a scan reaches the plan without anyone typing it,
  * and its BMR applies from its own date: today's row takes it at once, and
  * days already over keep the BMR they had.
+ *
+ * One scan a day, the same rule as the weigh-ins: the first before noon, or
+ * with none before noon the last. With a scale at home he may scan after a
+ * meal too, and that one must not replace the morning scan. The time it was
+ * taken goes into Notes ("7:42 AM, from the InBody app · InBody H30"), which
+ * is how a later sync knows which one it already has.
  *
  * What it cannot carry: skeletal muscle has no Health Connect type at all, so
  * no app can send it. It is never written here and never blanked - a value
@@ -1278,37 +1332,52 @@ var INBODY_ORIGIN = 'com.inbody2014.inbody';
 var KCAL_PER_DAY_PER_WATT = 86400 / 4184;     // a watt for a day, in kcal: 20.65
 
 function hsInBody(body) {
-  var by = {};
-  function take(list, field, valueOf) {
+  var recs = [];
+  function take(list, type, valueOf) {
     (Array.isArray(list) ? list : []).forEach(function (rec) {
       if (!rec || !rec.time) return;
       var md = rec.metadata || {};
       if (String(md.data_origin || md.dataOrigin || '') !== INBODY_ORIGIN) return;
       var at = Date.parse(String(rec.time)), v = Number(valueOf(rec));
       if (isNaN(at) || !(v > 0)) return;
-      var date = hsSgtDate(String(rec.time));
-      var day = by[date] = by[date] || {};
-      if (!day[field] || at >= day[field].at) day[field] = { at: at, v: v };   // the day's last scan
+      recs.push({ type: type, at: at, value: v, date: hsSgtDate(String(rec.time)), device: hsDeviceName(md) });
     });
   }
   take(body.weight, 'weight', function (r) { return r.kilograms; });
   take(body.body_fat, 'bf', function (r) { return r.percentage; });
   take(body.basal_metabolic_rate, 'bmr', function (r) { return r.watts; });
-  var dates = Object.keys(by);
-  if (!dates.length) return null;
+  recs = hsDropDeleted(recs);
+  if (!recs.length) return null;
+
+  var by = {}, best = hsMorningFirst(recs);
+  Object.keys(best).forEach(function (k) { var r = best[k]; (by[r.date] = by[r.date] || {})[r.type] = r; });
 
   var sh = mustGet(BASE), out = {};
-  dates.sort().forEach(function (date) {
+  Object.keys(by).sort().forEach(function (date) {
     var d = by[date], p = {};
-    if (d.weight) p.weightkg = Math.round(d.weight.v * 10) / 10;
-    if (d.bf) p.bodyfatpct = Math.round(d.bf.v * 10) / 10;
-    if (d.bmr) p.bmr = Math.round(d.bmr.v * KCAL_PER_DAY_PER_WATT);
+    if (d.weight) p.weightkg = Math.round(d.weight.value * 10) / 10;
+    if (d.bf) p.bodyfatpct = Math.round(d.bf.value * 10) / 10;
+    if (d.bmr) p.bmr = Math.round(d.bmr.value * KCAL_PER_DAY_PER_WATT);
+    var anchor = d.weight || d.bf || d.bmr;
+    var row = findRow(sh, date);
     // A scan starts its row only with a weight. Body fat or BMR arriving on
     // their own - switched on later, or synced separately - fill in a row that
     // already exists rather than creating a half-scan.
-    if (!p.weightkg && !findRow(sh, date)) return;
-    var res = upsert(sh, BASE_MAP, 7, date, p);
-    if (res.created) sh.getRange(res.row, 7).setValue('from the InBody app');
+    if (!p.weightkg && !row) return;
+    // Never let a later reading displace the morning scan already kept.
+    var had = row ? String(sh.getRange(row, 7).getValue() || '') : '';
+    if (row && !readingBeats(anchor.at, had)) return;
+    // The time always goes into Notes, or the next sync cannot tell the morning
+    // scan from an evening one. A row the app wrote gets the whole note; a scan
+    // Chat typed in keeps its own words, with the time put in front.
+    var time = Utilities.formatDate(new Date(anchor.at), 'Asia/Singapore', 'h:mm a');
+    if (!row || /from the InBody app/i.test(had)) {
+      p.notes = time + ', from the InBody app' + (anchor.device ? ' · ' + anchor.device : '');
+    } else {
+      var lead = /^\s*\d{1,2}:\d{2}\s*[AP]M/i;
+      p.notes = lead.test(had) ? had.replace(lead, time) : time + (had ? ' · ' + had : '');
+    }
+    upsert(sh, BASE_MAP, 7, date, p);
     out[date] = p;
   });
   sortByDate(sh);
@@ -1322,9 +1391,155 @@ function hsBodySheet() {
     sh = ss.insertSheet(BODY_TAB);
     sh.getRange(1, 1, 1, BODY_HEAD.length).setValues([BODY_HEAD]);
     sh.setFrozenRows(1);
+    return sh;
+  }
+  // The Device column arrived with the InBody H30: add its header in place.
+  if (typeof sh.getMaxColumns === 'function' && sh.getMaxColumns() < BODY_HEAD.length) {
+    sh.insertColumnsAfter(sh.getMaxColumns(), BODY_HEAD.length - sh.getMaxColumns());
+  }
+  if (String(sh.getRange(1, BODY_HEAD.length).getValue() || '').trim() === '') {
+    sh.getRange(1, BODY_HEAD.length).setValue(BODY_HEAD[BODY_HEAD.length - 1]);
   }
   return sh;
 }
+
+/* --- deleting a scan, and keeping it deleted --------------------------- */
+/* He deletes a reading he does not trust - a scan taken after a meal - from
+ * the Health Report or through Chat. The InBody app only writes at the moment
+ * of measuring, but Health Connect keeps the record, and the hourly sync
+ * re-sends the last two days: a row deleted from the sheet alone would be
+ * back within the hour. So every deletion is also written to the Deleted tab,
+ * and the sync skips any reading listed there: by its exact time when known,
+ * or every reading of that date when the time is not.
+ *
+ * To undo one, remove its row from the Deleted tab and run HC Webhook's
+ * Manual Sync (Past 7 Days). */
+var DELETED_TAB = 'Deleted';
+var DELETED_HEAD = ['Date', 'Measured', 'Weight_kg', 'Removed', 'Deleted'];
+
+function deletedSheet() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sh = ss.getSheetByName(DELETED_TAB);
+  if (!sh) {
+    sh = ss.insertSheet(DELETED_TAB);
+    sh.getRange(1, 1, 1, DELETED_HEAD.length).setValues([DELETED_HEAD]);
+    if (typeof sh.setFrozenRows === 'function') sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+/** date -> what was deleted that day: [{ m: Measured stamp, w: weight }].
+ *  A stamp keeps out that reading exactly. With no stamp, a weight keeps out
+ *  that day's reading of that weight (a scan written before times were
+ *  recorded). With neither, the whole day is kept out: only on request. */
+function deletedReadings() {
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(DELETED_TAB), out = {};
+  if (!sh || sh.getLastRow() < 2) return out;
+  sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues().forEach(function (v) {
+    var d = cellDate(v[0]);
+    if (!d) return;
+    var m = v[1] instanceof Date ? hsMeasured(v[1].getTime()) : String(v[1] || '').trim();
+    (out[d] = out[d] || []).push({ m: m, w: numOrNull(v[2]) });
+  });
+  return out;
+}
+/** Is this weight reading one he deleted? */
+function isDeleted(gone, date, measured, kg) {
+  var list = gone[date];
+  return !!list && list.some(function (x) {
+    if (x.m) return x.m === measured;
+    if (x.w != null) return kg != null && Math.abs(kg - x.w) < 0.05;
+    return true;
+  });
+}
+/** Drop deleted readings, and with each one every record taken in the same
+ *  minute: the body fat and BMR of a deleted scan go with its weight. */
+function hsDropDeleted(recs) {
+  var gone = deletedReadings(), blocked = {};
+  if (!Object.keys(gone).length) return recs;
+  recs.forEach(function (r) {
+    var m = hsMeasured(r.at);
+    if (isDeleted(gone, r.date, m, r.type === 'weight' ? r.value : null) &&
+        (r.type === 'weight' || gone[r.date].some(function (x) { return x.m === m || (!x.m && x.w == null); }))) {
+      blocked[r.date + '|' + m] = true;
+    }
+  });
+  return recs.filter(function (r) { return !blocked[r.date + '|' + hsMeasured(r.at)]; });
+}
+
+/** action=deletescan&date=YYYY-MM-DD&confirm=yes
+ *  Removes that day's scan from Baselines and its weigh-in from the Body Log
+ *  (an InBody one only: a Mi scale weigh-in is history and stays), and
+ *  records the deletion so no sync brings it back: by the reading's time, or,
+ *  for a scan written before times were recorded, by its weight.
+ *
+ *  Nothing left to delete is a no-op: a second tap, a second phone or a Chat
+ *  retry must not start keeping readings out. To keep out a whole day whose
+ *  reading was deleted by hand from the sheet, add allday=yes. */
+function deleteScan(p) {
+  if (String(p.confirm || '').toLowerCase() !== 'yes') {
+    throw new Error('Refusing to delete a scan without confirm=yes.');
+  }
+  var lock = LockService.getDocumentLock();
+  if (!lock.tryLock(20000)) throw new Error('Sheet busy, try again.');
+  try {
+    var date = resolveDate(p.date);
+    var base = mustGet(BASE), body = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(BODY_TAB);
+    var stamps = [], weight = null, removed = [];
+    var r = findRow(base, date);
+    if (r) {
+      var v = base.getRange(r, 1, 1, 7).getValues()[0];
+      weight = numOrNull(v[1]);
+      var t = String(v[6] || '').match(/(\d{1,2}:\d{2})\s*([AP]M)/i);
+      if (t) stamps.push(date + ' ' + t[1] + ' ' + t[2].toUpperCase());
+      base.deleteRow(r);
+      removed.push('scan');
+    }
+    if (body) {
+      var b = findRow(body, date);
+      if (b) {
+        var bv = body.getRange(b, 1, 1, 9).getValues()[0];
+        if (String(bv[7] || '') === INBODY_ORIGIN) {
+          var bm = bv[8] instanceof Date ? hsMeasured(bv[8].getTime()) : String(bv[8] || '').trim();
+          if (bm && stamps.indexOf(bm) < 0) stamps.push(bm);
+          if (weight == null) weight = numOrNull(bv[1]);
+          body.deleteRow(b);
+          removed.push('weigh-in');
+        }
+      }
+    }
+    var allDay = String(p.allday || '').toLowerCase() === 'yes';
+    // What to keep out: the reading's time; with no time on record, its
+    // weight; the whole day only when asked; with nothing deleted, nothing.
+    var marks = allDay ? [{ m: '', w: '' }]
+      : stamps.length ? stamps.map(function (m) { return { m: m, w: weight == null ? '' : weight }; })
+      : removed.length && weight != null ? [{ m: '', w: weight }]
+      : [];
+    if (marks.length) {
+      var del = deletedSheet(), when = nowSGT();
+      marks.forEach(function (x) {
+        del.getRange(Math.max(del.getLastRow() + 1, 2), 1, 1, DELETED_HEAD.length)
+          .setValues([[date, x.m, x.w, removed.length ? removed.join(' + ') : 'nothing in the sheet', when]]);
+      });
+    }
+    // Today's BMR follows the latest scan on or before it, whichever day's
+    // scan went, so today's row is worked out again.
+    var dsh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(DAILY);
+    if (dsh && date <= todaySGT()) { ensureDailyHeaders(dsh); writeDerived(dsh, findRow(dsh, todaySGT())); }
+    _cleanWeights = null;
+    var said = removed.length
+      ? 'Deleted the ' + date + ' ' + removed.join(' and ') + (weight == null ? '' : ' (' + weight + ' kg)')
+      : 'Nothing on ' + date + ' to delete';
+    var kept = !marks.length ? '' : allDay ? ' No reading from that day will be imported again.'
+      : marks[0].m ? ' That reading will not be imported again.'
+      : ' A reading of ' + weight + ' kg that day will not be imported again.';
+    return {
+      ok: true, action: 'deletescan', date: date, removed: removed, kept_out: marks,
+      summary: said + '.' + kept
+    };
+  } finally { lock.releaseLock(); }
+}
+
 
 /** Flatten the webhook payload into one list of records. */
 function hsRecords(body) {
@@ -1794,20 +2009,33 @@ function cleanMorningWeights() {
   var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(BODY_TAB);
   if (sh && sh.getLastRow() >= 2) {
     var list = [];
-    sh.getRange(2, 1, sh.getLastRow() - 1, BODY_HEAD.length).getValues().forEach(function (v) {
+    // Nine columns, not BODY_HEAD.length: an older sheet has no Device column
+    // until the next weigh-in arrives, and reading past its edge would throw
+    // in every meal log that prices steps.
+    sh.getRange(2, 1, sh.getLastRow() - 1, 9).getValues().forEach(function (v) {
       var d = cellDate(v[0]), kg = Number(v[1]);
-      if (d && kg > 0) list.push({ date: d, kg: kg, am: isMorning(v[8]) });
+      if (d && kg > 0) list.push({ date: d, kg: kg, am: isMorning(v[8]), src: String(v[7] || '') });
     });
     // Judged against other MORNING readings only: an evening reading is the
-    // wrong yardstick, and one could otherwise reject a good morning one.
+    // wrong yardstick, and one could otherwise reject a good morning one. And
+    // against the SAME scale's readings: the Mi scale and the InBody H30 read
+    // a few hundred grams apart, and the switch from one to the other must
+    // not look like an outlier.
     var am = list.filter(function (x) { return x.am; })
       .sort(function (x, y) { return x.date < y.date ? -1 : x.date > y.date ? 1 : 0; });
-    am.forEach(function (x, i) {
-      var near = am.slice(Math.max(0, i - 3), i).concat(am.slice(i + 1, i + 4))
-        .map(function (y) { return y.kg; }).sort(function (a, b) { return a - b; });
-      var med = near.length ? near[Math.floor(near.length / 2)] : x.kg;
-      if (Math.abs(x.kg - med) <= 1.0) out.push({ date: x.date, kg: x.kg });
+    var bySrc = {};
+    // grouped as InBody or the scale before it, as scaleKey() in assets/app.js
+    am.forEach(function (x) { var k = x.src === INBODY_ORIGIN ? 'inbody' : 'other'; (bySrc[k] = bySrc[k] || []).push(x); });
+    Object.keys(bySrc).forEach(function (s) {
+      var same = bySrc[s];
+      same.forEach(function (x, i) {
+        var near = same.slice(Math.max(0, i - 3), i).concat(same.slice(i + 1, i + 4))
+          .map(function (y) { return y.kg; }).sort(function (a, b) { return a - b; });
+        var med = near.length ? near[Math.floor(near.length / 2)] : x.kg;
+        if (Math.abs(x.kg - med) <= 1.0) out.push({ date: x.date, kg: x.kg });
+      });
     });
+    out.sort(function (x, y) { return x.date < y.date ? -1 : x.date > y.date ? 1 : 0; });
   }
   _cleanWeights = out;
   return out;
@@ -2016,6 +2244,7 @@ function headingFor(o) {
   if (o.action === 'get')  return o.found ? 'NutriBoii' : 'Nothing logged';
   if (o.action === 'scan') return o.created ? 'Scan saved' : 'Scan updated';
   if (o.action === 'delete') return o.deleted ? 'Deleted' : 'Nothing to delete';
+  if (o.action === 'deletescan') return o.removed && o.removed.length ? 'Scan deleted' : 'Kept out';
   if (o.action === 'unlog')  return 'Meal removed';
   if (o.action === 'edit')   return 'Meal changed';
   return o.created ? 'Logged' : 'Updated';

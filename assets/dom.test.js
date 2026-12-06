@@ -257,9 +257,11 @@ console.log('\n=== Today, under the plan: what is left in it ===');
   await refresh(app);
   let x = hero(app);
   // 1,800 eaten: 91 past the 1,709 plan, 120 short of the 1,920 burn
-  eq('past the plan: room before even, amber', [x.num, x.cap, x.tone], ['120', 'left before even', 'caution']);
-  eq('and how far past the plan', x.past, '91 past plan');
-  eq('the panel adds the overshoot', x.panel.includes('past plan = +91'), true);
+  eq('over the plan but under the burn: said as a deficit, amber', [x.num, x.cap, x.tone], ['120', 'deficit', 'caution']);
+  eq('...a forecast while the day is open, and it says so',
+     T(x.el.querySelector('.hero-fc')), 'if the burn forecast holds (~1,920 by midnight)');
+  eq('and how far over the plan', x.past, '91 over plan');
+  eq('the panel adds the overshoot', x.panel.includes('over plan = +91'), true);
   // the plan tank is full, 91 of the 211 between plan and burn is 43.1%, and
   // nothing is past the burn
   eq('the tanks: plan full, the gap filling, nothing over',
@@ -270,7 +272,8 @@ console.log('\n=== Today, under the plan: what is left in it ===');
   x = hero(app);
   eq('past the burn: one number, the surplus, 2,000 - 1,920 = 80, red', [x.num, x.cap, x.tone], ['80', 'surplus', 'bad']);
   eq('no second red number beside it', x.past, null);
-  eq('how far past the plan moves into the panel', x.panel.includes('past plan = +291'), true);
+  eq('how far over the plan moves into the panel', x.panel.includes('over plan = +291'), true);
+  eq('the surplus is a forecast too, and says so', T(x.el.querySelector('.hero-fc')), 'if the burn forecast holds (~1,920 by midnight)');
   eq('every tank full, and the last one says by how much',
      [x.tanks, x.fills], [['Plan 1,709 | full', 'Burn ~1,920 | 211 of 211', 'Surplus | +80'], ['100.0%', '100.0%', '100.0%']]);
   eq('the panel says surplus, not a negative deficit', [x.panel.includes('surplus · eaten less burn = +80'),
@@ -295,7 +298,7 @@ console.log('\n=== Today, under the plan: what is left in it ===');
     await refresh(app);
     const k = hero(app);
     const want = cal === 0 ? ['1,709', 'planned today'] : cal <= 1709 ? [(1709 - cal).toLocaleString('en-GB'), 'left in plan']
-      : cal <= 1920 ? [(1920 - cal).toLocaleString('en-GB'), 'left before even'] : [(cal - 1920).toLocaleString('en-GB'), 'surplus'];
+      : cal <= 1920 ? [(1920 - cal).toLocaleString('en-GB'), 'deficit'] : [(cal - 1920).toLocaleString('en-GB'), 'surplus'];
     const fills = [pc(Math.min(cal, 1709) / 1709 * 100), pc((cal - 1709) / 211 * 100), cal > 1920 ? '100.0%' : '0.0%'];
     if (k.num !== want[0] || k.cap !== want[1] || k.eaten !== cal.toLocaleString('en-GB') ||
         JSON.stringify(k.fills) !== JSON.stringify(fills)) wrong.push(cal);
@@ -442,7 +445,7 @@ console.log('\n=== Health Report: the InBody app\'s scan, and the scale check wi
   const app = await boot({ daily: daily(HISTORY.concat([todayRow(900)])), base: BASE, body: BODY });
   click(app, '[data-view="trends"]');
   const tr = app.d.querySelector('#view-trends');
-  const scans = [...tr.querySelectorAll('tbody tr')].map(r => [...r.querySelectorAll('td')].map(td => T(td.querySelector('.d-long') || td)));
+  const scans = [...tr.querySelectorAll('tbody tr')].map(r => [...r.querySelectorAll('td:not(.del)')].map(td => T(td.querySelector('.d-long') || td)));
   // fat mass for 4 Oct is derived: 76.3 x 18.7% = 14.27; weight change +0.4
   eq('newest first: the app\'s scan, fat mass worked out, muscle blank',
      scans[0], ['4 Oct 2026', '76.3', '18.7', '14.3', '—', '1,709', '+0.4']);
@@ -557,16 +560,17 @@ console.log('\n=== the scale stopped arriving: the check stops with it, and the 
     rows.push({ date, cal: i < 50 ? 2000 : 3000, bmr: 1672 });
     if (i < 50) body.push(bodyRow(date, (80 - 0.02 * i).toFixed(2), '7:30 AM'));
   }
-  const app = await boot({ daily: daily(rows), base: BASE, body: body.join('\n') });
-  eq('Today says the weigh-ins stopped, and since when', [...app.d.querySelectorAll('#view-today .stale')].map(T),
-     ['No weigh-in has arrived since 24 Sept (11 days). If you have weighed in since, the scale’s link to the phone has stopped. Steps are being priced at that last weight.']);
+  const app = await boot({ daily: daily(rows), base: [BASE_HEAD, '2026-09-11,75.9,20.6,15.6,34.3,1672,'].join('\n'), body: body.join('\n') });
+  eq('Today says the weigh-ins stopped, since when, and from which scale', [...app.d.querySelectorAll('#view-today .stale')].map(T),
+     ['No weigh-in from the Mi scale via Google Fit has arrived since 24 Sept (11 days). If you have weighed in since, the scale’s link to the phone has stopped. Steps are being priced at that last weight.']);
   click(app, '[data-view="trends"]');
   const c = [...app.d.querySelectorAll('#view-trends .cell')].find(x => /Your weight says/.test(T(x)));
   eq('the check uses only the days it has weight for', T(c.querySelector('.big')), '154kcal/day deficit ± 0');
   eq('and says where it stops, and why', T(c.querySelector('.sub')),
      'Outside the range: NutriBoii is too strict by 482 kcal a day. NutriBoii counted a surplus of 328 a day over the same 50 days. ' +
      'From 50 morning weigh-ins, 6 Aug to 24 Sept. No weigh-in has arrived since, so it stops there.');
-  eq('the Health Report carries the same warning', [...app.d.querySelectorAll('#view-trends .stale')].length, 1);
+  eq('the Health Report carries the same warning', [...app.d.querySelectorAll('#view-trends .stale')]
+     .filter(x => /^No weigh-in from the Mi scale/.test(T(x))).length, 1);
   eq('clean', [app.errors, badTokens(app)], [[], []]);
   app.w.close();
 }
@@ -763,6 +767,184 @@ console.log('\n=== the scale check on the adjustment for estimated meals ===');
   s = await run({ oldDays: 20 });
   eq('days before the switch are named, and the recommendation waits for 42 days',
      / 20 of these days are from before that, with activity counted at 62%\. What your weight supports for it needs 42 days on this method: 30 so far\.$/.test(s), true);
+}
+
+console.log('\n=== the InBody H30 is the weigh-in scale: the warning watches it, and names it ===');
+{
+  const INB = 'com.inbody2014.inbody';
+  const BODY10 = 'Date,Weight_kg,BodyFat_pct,LeanMass_kg,BoneMass_kg,BodyWater_kg,BMI,Source,Measured,Device';
+  const h30Row = (date, kg) => [date, kg, '19.6', '', '', '', '', INB, date + ' 7:30 AM', 'InBody H30'].join(',');
+  const miRow = (date, kg) => [date, kg, '', '', '', '', '', FIT, date + ' 7:40 AM', ''].join(',');
+
+  // The Mi scale's last weigh-in is 28 Sept, a week ago; the H30 sent a scan
+  // yesterday that has reached Baselines but not yet the Body Log. A scan is
+  // a weigh-in now, so nothing has stopped: no warning.
+  const base = [BASE_HEAD, '2026-09-11,75.9,20.6,15.6,34.3,1672,',
+                '2026-10-04,75.4,19.6,,,1680,"7:30 AM, from the InBody app · InBody H30"'].join('\n');
+  let app = await boot({ daily: daily(HISTORY.concat([todayRow(900)])), base,
+                         body: [BODY10, miRow('2026-09-27', 76.0), miRow('2026-09-28', 76.1)].join('\n') });
+  eq('a retired Mi scale raises no warning once the H30 is sending', app.d.querySelectorAll('.stale').length, 0);
+  app.w.close();
+
+  // The H30's weigh-ins stop on 1 Oct: four days before the pinned 5 Oct.
+  app = await boot({ daily: daily(HISTORY.concat([todayRow(900)])),
+                     base: [BASE_HEAD, '2026-09-11,75.9,20.6,15.6,34.3,1672,'].join('\n'),
+                     body: [BODY10, h30Row('2026-09-30', 75.5), h30Row('2026-10-01', 75.4)].join('\n') });
+  eq('when the H30 stops, the warning names it and says what fixed it last time',
+     [...app.d.querySelectorAll('#view-today .stale')].map(T),
+     ['No weigh-in from the InBody H30 has arrived since 1 Oct (4 days). If you have weighed in since, the InBody app’s link ' +
+      'to Health Connect has stopped. Last time, clearing the InBody app’s data and linking it again fixed it. Steps are ' +
+      'being priced at that last weight.']);
+  app.w.close();
+}
+
+console.log('\n=== the scale check never mixes two scales ===');
+{
+  /* Fifty mornings on the Mi scale, 6 Aug to 24 Sept, flat at 80.00, then the
+   * InBody H30 from 30 Sept, reading 0.5 kg lighter. Eating the BMR (1,672)
+   * with no activity: NutriBoii counts 0, flat weight shows 0. Mixed into one
+   * trend, the switch would read as half a kilo lost: a deficit that never
+   * happened. Until the H30 has six weeks of its own, the check stays on the
+   * Mi scale, and says why. */
+  const INB = 'com.inbody2014.inbody';
+  const BODY10 = 'Date,Weight_kg,BodyFat_pct,LeanMass_kg,BoneMass_kg,BodyWater_kg,BMI,Source,Measured,Device';
+  const run = async (miDays, h30Days) => {
+    const rows = [], body = [BODY10];
+    const total = miDays + 5 + h30Days;
+    for (let i = 0; i < total; i++) {
+      const date = new Date(Date.UTC(2026, 9, 4 - (total - 1) + i)).toISOString().slice(0, 10);
+      rows.push({ date, cal: 1672, bmr: 1672 });
+      if (i < miDays) body.push([date, '80.00', '', '', '', '', '', FIT, date + ' 7:30 AM', ''].join(','));
+      else if (i >= miDays + 5) body.push([date, '79.50', '', '', '', '', '', INB, date + ' 7:30 AM', 'InBody H30'].join(','));
+    }
+    const app = await boot({ daily: daily(rows), base: BASE, body: body.join('\n') });
+    click(app, '[data-view="trends"]');
+    const c = [...app.d.querySelectorAll('#view-trends .cell')].find(x => /Your weight says/.test(T(x)));
+    const out = { big: T(c.querySelector('.big')), sub: T(c.querySelector('.sub')) };
+    app.w.close();
+    return out;
+  };
+  let c = await run(50, 5);
+  eq('five H30 days: still judged on the Mi scale alone, flat, so no phantom deficit', c.big, '0kcal/day deficit ± 0');
+  eq('...and it says whose weigh-ins those are, and when the H30 takes over',
+     / From 50 morning weigh-ins, 6 Aug to 24 Sept\. Those weigh-ins are from the Mi scale via Google Fit, which you no longer use\. The InBody H30 takes over once it has six weeks of morning weigh-ins: 5 days so far, from 30 Sept\./.test(c.sub), true);
+  c = await run(20, 45);
+  eq('six weeks of H30: judged on the H30 alone (45 weigh-ins), not the Mi scale',
+     [c.big, / From 45 morning weigh-ins, 21 Aug to 4 Oct\./.test(c.sub), /Mi scale/.test(c.sub)], ['0kcal/day deficit ± 0', true, false]);
+}
+
+console.log('\n=== deleting a scan from the Health Report ===');
+{
+  const ADDR = 'https://script.google.com/macros/s/AKfyTEST123/exec?token=sekret%2B1&action=sync';
+  const app = await boot({ daily: daily(HISTORY.concat([todayRow(900)])), base: BASE, body: BODY });
+  click(app, '[data-view="trends"]');
+  const calls = [], realFetch = app.w.fetch;
+  let reply = { ok: true, action: 'deletescan', summary: 'Deleted the 2026-10-04 scan (76.3 kg). That reading will not be imported again.' };
+  app.w.fetch = url => {
+    if (/script\.google\.com/.test(url)) {
+      calls.push(url);
+      // the sheet as it is after the delete: the 4 Oct scan gone
+      if (reply.ok) app.tabs.base = [BASE_HEAD, '2026-09-11,75.9,20.6,15.6,34.3,1672,'].join('\n');
+      return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(JSON.stringify(reply)) });
+    }
+    return realFetch(url);
+  };
+  const panel = () => app.d.querySelector('#scanDel .scan-del-panel');
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 5)); await loaded(app); };
+
+  eq('every scan has a delete control, named for its date',
+     [...app.d.querySelectorAll('#view-trends .scan-del')].map(b => b.getAttribute('aria-label')),
+     ['Delete the 4 Oct scan', 'Delete the 11 Sept scan']);
+  click(app, '[data-act="delScan"][data-date="2026-10-04"]');
+  eq('it asks first, naming the scan', /^Delete the scan of 4 Oct 2026 \(76\.3 kg, 18\.7% body fat\)\?/.test(T(panel())), true);
+  eq('a phone not yet connected is asked for the HC Webhook address', !!app.d.querySelector('#apiAddr'), true);
+  click(app, '[data-act="delScanCancel"]');
+  eq('Cancel closes it, nothing sent', [panel(), calls.length], [null, 0]);
+
+  click(app, '[data-act="delScan"][data-date="2026-10-04"]');
+  app.d.querySelector('#apiAddr').value = 'https://example.com/not-it';
+  click(app, '[data-act="delScanGo"]');
+  eq('an address that is not the webhook is refused, nothing sent',
+     [/That is not the HC Webhook address/.test(T(panel())), calls.length], [true, 0]);
+
+  app.d.querySelector('#apiAddr').value = ADDR;
+  click(app, '[data-act="delScanGo"]');
+  await settle();
+  eq('the delete goes to the API with the token, the date and confirm=yes', calls,
+     ['https://script.google.com/macros/s/AKfyTEST123/exec?token=sekret%2B1&action=deletescan&date=2026-10-04&confirm=yes&format=json']);
+  eq('the address is kept on this phone, and nowhere in the page',
+     [JSON.parse(app.w.localStorage.getItem('nutriboii.api')), /sekret/.test(app.d.body.innerHTML)],
+     [{ url: 'https://script.google.com/macros/s/AKfyTEST123/exec', token: 'sekret+1' }, false]);
+  eq('it says what happened', T(panel()), 'Deleted the 2026-10-04 scan (76.3 kg). That reading will not be imported again.');
+  eq('and the scan history reloads without it', [...app.d.querySelectorAll('#view-trends .scan-del')].length, 1);
+
+  // the next time, no address to paste; and a token the API rejects is forgotten
+  reply = { ok: false, error: 'Bad or missing token.' };
+  click(app, '[data-act="delScan"][data-date="2026-09-11"]');
+  eq('a connected phone is not asked again, and can disconnect',
+     [!!app.d.querySelector('#apiAddr'), !!app.d.querySelector('[data-act="apiForget"]')], [false, true]);
+  click(app, '[data-act="delScanGo"]');
+  await settle();
+  eq('a rejected token: nothing deleted, the address forgotten, and asked for again',
+     [/^The address was not accepted \(Bad or missing token\.\)/.test(T(app.d.querySelector('#scanDel .err'))),
+      app.w.localStorage.getItem('nutriboii.api'), !!app.d.querySelector('#apiAddr'),
+      [...app.d.querySelectorAll('#view-trends .scan-del')].length], [true, null, true, 1]);
+  eq('clean', [app.errors, badTokens(app)], [[], []]);
+  app.w.close();
+}
+
+console.log('\n=== deleting: one request at a time, and the page reloads after it ===');
+{
+  const ADDR = 'https://script.google.com/macros/s/AKfyTEST123/exec?token=t0k&action=sync';
+  const app = await boot({ daily: daily(HISTORY.concat([todayRow(900)])), base: BASE, body: BODY });
+  app.w.localStorage.setItem('nutriboii.api', JSON.stringify({ url: 'https://script.google.com/macros/s/AKfyTEST123/exec', token: 't0k' }));
+  click(app, '[data-view="trends"]');
+  const calls = [], realFetch = app.w.fetch;
+  let release;
+  app.w.fetch = url => {
+    if (!/script\.google\.com/.test(url)) return realFetch(url);
+    calls.push(url);
+    return new Promise(res => { release = () => {
+      app.tabs.base = [BASE_HEAD, '2026-09-11,75.9,20.6,15.6,34.3,1672,'].join('\n');
+      res({ ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ ok: true, summary: 'Deleted the 2026-10-04 scan (76.3 kg).' })) });
+    }; });
+  };
+  click(app, '[data-act="delScan"][data-date="2026-10-04"]');
+  click(app, '[data-act="delScanGo"]');
+  click(app, '[data-act="delScan"][data-date="2026-09-11"]');
+  click(app, '[data-act="delScanCancel"]');
+  click(app, '[data-act="delScanGo"]');
+  eq('while a delete is on its way, other taps wait: one request, still busy',
+     [calls.length, T(app.d.querySelector('#scanDel [data-act="delScanGo"]'))], [1, 'Deleting…']);
+  release();
+  for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 5));
+  await loaded(app);
+  eq('when it lands, the page reads the sheet again: one scan left',
+     [T(app.d.querySelector('#scanDel .scan-del-panel')), [...app.d.querySelectorAll('#view-trends .scan-del')].length],
+     ['Deleted the 2026-10-04 scan (76.3 kg).', 1]);
+  eq('clean', [app.errors, badTokens(app)], [[], []]);
+  app.w.close();
+}
+
+console.log('\n=== one scale\'s history is not split by how its Source was written ===');
+{
+  /* Fifty Mi mornings, the last eight recorded with Source "unknown", then one
+   * H30 reading. Grouping by the exact Source text cut the Mi history to eight
+   * and the check to nothing (found in review, 6 Dec 2026). */
+  const BODY10 = 'Date,Weight_kg,BodyFat_pct,LeanMass_kg,BoneMass_kg,BodyWater_kg,BMI,Source,Measured,Device';
+  const rows = [], body = [BODY10];
+  for (let i = 0; i < 51; i++) {
+    const date = new Date(Date.UTC(2026, 9, 4 - 50 + i)).toISOString().slice(0, 10);
+    rows.push({ date, cal: 1672, bmr: 1672 });
+    const src = i === 50 ? 'com.inbody2014.inbody' : i >= 42 ? 'unknown' : FIT;
+    body.push([date, i === 50 ? '79.50' : '80.00', '', '', '', '', '', src, date + ' 7:30 AM', i === 50 ? 'InBody H30' : ''].join(','));
+  }
+  const app = await boot({ daily: daily(rows), base: BASE, body: body.join('\n') });
+  click(app, '[data-view="trends"]');
+  const c = [...app.d.querySelectorAll('#view-trends .cell')].find(x => /Your weight says/.test(T(x)));
+  eq('all fifty Mi mornings are judged together, and the H30 is named as the one taking over',
+     [/From 50 morning weigh-ins/.test(T(c)), /The InBody H30 takes over/.test(T(c)), /from the unknown/.test(T(c))], [true, true, false]);
+  app.w.close();
 }
 
 console.log('\n=== scans: asked about after three weeks, quiet before; fresh data warns of nothing ===');

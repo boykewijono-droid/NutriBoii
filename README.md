@@ -157,6 +157,14 @@ Connect type, so it is the one number Claude adds by hand. Setup:
 [SYNC.md § 3c](SYNC.md). The newest row becomes the current baseline. Two or more rows unlock the
 projection. `BodyFatMass_kg` can be left blank and is derived from weight × BF%.
 
+Since 5 Dec 2026 the scans come from his own **InBody H30**, so there are many
+of them: one row a day, the **morning** scan (the first before noon; an
+after-meal scan never replaces it), with its time and device in `Notes`. Each
+is also the day's weigh-in in `Body Log`; the Mi scale is retired. A scan he
+doesn't trust can be **deleted** from the Health Report's scan history (the ×
+on its row) or through Chat (`action=deletescan`); the `Deleted` tab keeps it
+from coming back with the next sync. See [SYNC.md § 3c](SYNC.md).
+
 ---
 
 ## What it shows
@@ -188,8 +196,11 @@ over 30 days; the scan history table. Every body figure says where it came
 from and when, because a fortnight-old scan is not today's weight.
 
 The two sources are never mixed. InBody scans live in `Baselines` and are what
-the pace projection is fitted to; daily scale readings live in `Body Log`,
-written by the phone sync, and are a trend line rather than a measurement.
+the pace projection is fitted to; daily weigh-ins live in `Body Log`, written
+by the phone sync (the Mi scale's to 28 Nov 2026, the InBody H30's from 5 Dec).
+Nor are two scales mixed in one weight trend: the scale check stays on the Mi
+scale until the H30 has six weeks of weigh-ins, and says so, because the switch
+from one scale to another would otherwise read as weight lost or gained.
 
 **History** — every calendar day since the first entry, filterable by day type
 or by flagged-only. Any day opens to its full row.
@@ -238,9 +249,14 @@ changes as the day crosses each line -- the plan first, then break-even:
 |---|---|
 | nothing eaten yet | the whole plan, "planned today" |
 | under the plan | plan less eaten, "left in plan", green |
-| past the plan | burn less eaten, "left before even", amber, and how far past the plan |
+| past the plan | burn less eaten, "deficit", amber, and how far over the plan |
 | past the burn | one number, eaten less burn, "surplus", red; how far past the plan is behind the **?** |
 | no forecast yet | eaten so far, claiming nothing |
+
+While the day is open, the deficit or surplus is against the *forecast* burn,
+and the line under it says so: "if the burn forecast holds (~1,890 by
+midnight)". The forecast runs to midnight, because he often walks late; it
+falls as the evening passes and rises with each sync.
 
 "Eaten" is what counts: what was logged plus the adjustment for estimated
 meals, and the card says how much of it is the adjustment. Yesterday's strip
