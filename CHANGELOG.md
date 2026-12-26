@@ -8,6 +8,16 @@ here in the same commit. A change that needs something done outside the repo
 (redeploying `api.gs`, re-pasting Chat's instructions, a setting in the
 Targets tab) says so under **To apply**.
 
+## 1.12.1 · 26 Dec 2026
+
+- **Chat no longer asks "Log it?".** It logs what Boii says he ate, then shows
+  a summary to check: each ingredient's weight, calories, protein, fat and
+  carbs. Changes and removals he asks for run straight away too. Deleting a
+  scan still needs his yes.
+- Chat no longer asks for the day type; its rule contradicted itself.
+
+To apply: re-paste Chat's instructions (`sheet/claude-project-instructions.md`).
+
 ## 1.12 · 6 Dec 2026
 
 - **The InBody H30 is the daily scale; the Mi scale is retired.** Each H30
