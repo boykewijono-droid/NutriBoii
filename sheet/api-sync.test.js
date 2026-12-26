@@ -1010,6 +1010,50 @@ console.log('\n=== bad requests ===');
   eq('empty payload is fine and changes nothing', [empty.ok, empty.received, row(w, TODAY)], [true, 0, null]);
 }
 
+console.log('\n=== a phone counter that starts in the evening is not the day ===');
+{
+  const phone = 'com.android.healthconnect.phone';
+  let w = world();
+  // 24 Dec 2026: a new phone, 191 steps from 9:17 PM, nothing from Samsung
+  call(w, payload({ steps: [rawSteps(YEST, 21.28, 22.5, 191, phone)] }));
+  eq('its steps are not written', ((row(w, YEST) || {}).Steps || ''), '');
+
+  w = world();
+  call(w, payload({ steps: [rawSteps(YEST, 7, 8, 3000, phone), rawSteps(YEST, 18, 19, 4000, phone)] }));
+  eq('one that ran from the morning still stands in', row(w, YEST).Steps, 7000);
+
+  w = world();
+  w.sheets['Daily Log'].getRange(2, 1, 1, 14).setValues([[YEST, '', 2000, '', '', '', 9500, '', '', 1672, '', '', '', '']]);
+  call(w, payload({ steps: [rawSteps(YEST, 9, 10, 600, phone)] }));
+  eq('a stand-in never lowers what the day has', row(w, YEST).Steps, 9500);
+  call(w, payload({ steps: [rawSteps(YEST, 0, 24, 9100, SAMSUNG)] }));
+  eq('Samsung\'s own total still replaces it, even lower', row(w, YEST).Steps, 9100);
+
+  w = world();
+  call(w, payload({ steps: [rawSteps(YEST, 21.28, 22.5, 191, phone)],
+    exercise: [session(YEST, 18, 19, SAMSUNG, 79)], total_calories: [rawCal(YEST, 18, 19, 300, SAMSUNG)] }));
+  const d = row(w, YEST);
+  // 1672 + 300 - 1672/1440 x 60 = 1,902
+  eq('a workout that day still counts', [d.ExerciseCal, d.Steps, d.TDEE], [300, '', 1902]);
+}
+
+console.log('\n=== a weigh-in just after midnight is not the morning one ===');
+{
+  const W = (h, kg) => ({ kilograms: kg, time: at(YEST, h), metadata: md('com.xiaomi.hm.health') });
+  const kept = w => w.sheets['Body Log']._grid.slice(1).find(r => String(r[0]).slice(0, 10) === YEST)[1];
+  let w = world();
+  call(w, payload({ weight: [W(1.1, 74.2), W(8.5, 75.1)] }));
+  eq('8:30 AM beats 1:07 AM in one sync', kept(w), 75.1);
+  w = world();
+  call(w, payload({ weight: [W(1.1, 74.2)] }));
+  eq('alone, it is kept', kept(w), 74.2);
+  call(w, payload({ weight: [W(8.5, 75.1)] }));
+  eq('and the morning one replaces it in a later sync', kept(w), 75.1);
+  w = world();
+  call(w, payload({ weight: [W(4.1, 75.3), W(8.5, 75.1)] }));
+  eq('4 AM on is morning: the earlier wins', kept(w), 75.3);
+}
+
 console.log('\n' + '='.repeat(46));
 console.log('  ' + pass + ' passed, ' + fail + ' failed');
 console.log('='.repeat(46));

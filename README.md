@@ -158,7 +158,7 @@ Connect type, so it is the one number Claude adds by hand. Setup:
 projection. `BodyFatMass_kg` can be left blank and is derived from weight × BF%.
 
 Since 5 Dec 2026 the scans come from his own **InBody H30**, so there are many
-of them: one row a day, the **morning** scan (the first before noon; an
+of them: one row a day, the **morning** scan (the first between 4 AM and noon; an
 after-meal scan never replaces it), with its time and device in `Notes`. Each
 is also the day's weigh-in in `Body Log`; the Mi scale is retired. A scan he
 doesn't trust can be **deleted** from the Health Report's scan history (the ×
@@ -194,6 +194,10 @@ days, plus the day-by-day table.
 and the **daily scale** when a scale is syncing; intake and rolling deficit
 over 30 days; the scan history table. Every body figure says where it came
 from and when, because a fortnight-old scan is not today's weight.
+
+The pace never mixes two InBody machines either: from `homeInBodySince` in
+`assets/config.js` (5 Dec 2026) it uses the H30's scans only, and says "Too
+early" until there are ten of them across six weeks.
 
 The two sources are never mixed. InBody scans live in `Baselines` and are what
 the pace projection is fitted to; daily weigh-ins live in `Body Log`, written
@@ -378,7 +382,10 @@ takes the meal's corrected numbers, moves each day total by the difference
 from what the line says, and rewrites the line in place. One call, so a
 correction never lands half done the way removing and re-logging could.
 
-After either, if the day's fat is back within the limit, the "fat over from
+Taking out a day's only meal leaves its totals blank, not 0: nothing logged is
+not a day of eating nothing.
+
+After either, if the day's fat is back within the limit, every "fat over from
 ..." line is removed too, so the diary never names culprits for an overshoot
 that is no longer there.
 
@@ -398,7 +405,9 @@ would (`log`, `unlog`, `edit`, `scan`; never `delete`) and writes back `ok`,
 `error` or `skipped`, the API's summary, and the time. `n=` is a marker Chat
 makes up once per yes: a request that has already run is skipped, so a
 repeated append can't log a meal twice, while two identical coffees with
-their own `n=` both count. One column means a value can't land in the wrong
+their own `n=` both count. A request with a number missing or unreadable is
+refused before anything is written. Past 400 requests the oldest go, 200 at a
+time, so Chat finds its result by `n=` rather than by row number alone. One column means a value can't land in the wrong
 one, and there's no token, since writing to the sheet already needs his
 Google account.
 

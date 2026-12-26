@@ -236,6 +236,10 @@ which appends a plain line. Never use `notes` for it: `notes` REPLACES the
 whole field and would wipe the day's meals. "Over" means the fat in the
 Inbox result after the adjustment for estimated meals (`F 52g (40 logged +
 12 for estimated meals)` is 52 g), which is the fat the dashboard colours.
+If a later meal adds more fat that day, send another line naming only the new
+foods. Start every one with exactly `fat over from`, never "fat also from" or
+"more fat from": the dashboard joins them, and the sheet removes them all once
+fat is back within the limit.
 
 The pattern worth catching: fat usually gets blown by stacking two or three fat
 sources in one day rather than by one big item. Naming them is the whole point
@@ -305,7 +309,7 @@ retired. Each H30 reading is both his daily weigh-in (`Body Log`) and a scan
 Connect, and the phone sync turns it into a `Baselines` row (weight, body
 fat %, BMR, and in `Notes` the time and device, like `7:30 AM, from the
 InBody app · InBody H30`) and a `Body Log` row. One scan a day is kept: the
-first before noon, or with none before noon the last, so a scan after a meal
+first between 4 AM and noon, or with none then the last, so a scan after a meal
 never replaces the morning one. Read `Baselines` with your Sheets tool to see
 what arrived, and don't re-log a scan he hasn't asked you to. When he sends an
 InBody result screen, add only what the sync cannot:
@@ -442,6 +446,7 @@ It refuses rather than guesses, and the error tells you what to do next:
 - nothing matches -> it lists the day's meals, so try a different word
 - the line has no `(N kcal)` bracket -> send `subCalories=<number>`
 - a total that would go below zero is held at 0 and the result says so
+- if it was the day's only meal, the totals go blank: nothing logged, not 0
 
 The "fat over from ..." line is not a meal, so `unlog` never matches it. But
 once the day's fat is back within his limit, the API removes that line by
@@ -538,14 +543,18 @@ Sheets** tool instead, into spreadsheet
 
    Note the row number your tool's reply gives (its updated range, like
    `Inbox!A15`).
-4. **Confirm on your next turn.** Read that row, `Inbox!A15:D15`:
+4. **Confirm on your next turn.** Read that row, `Inbox!A15:D15`, and check
+   that column A holds the `n=` you sent. The sheet sometimes deletes old
+   rows, which moves yours up. If the row is empty or holds another request,
+   read `Inbox!A:D` and find your `n=`. Then:
    - `ok` in column B: column C is the API's summary. Tell him the day so
      far and the deficit from it.
-   - `error`: column C says why (for example two meals matched). Tell him,
+   - `error`: column C says why (for example two meals matched, or a number
+     was missing). Nothing was written. Tell him,
      and send the corrected request with a new `n=`. Ask first only if the
      fix needs an answer from him.
    - `skipped`: the same request already ran; nothing was logged twice.
-   - blank: it hasn't run yet. Say so; it will within a minute.
+   - your request with column B blank: it hasn't run yet. Say so; it will within a minute.
 5. **Never append the same write twice.** If you're unsure
    whether your append landed, read the last rows of `Inbox` first. If you
    must append again, append the exact same request with the same `n=`: the

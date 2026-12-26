@@ -119,7 +119,8 @@ needs permission to **write** Weight and Body fat, or nothing arrives.
 - In HC Webhook, also switch on **Weight** and **Body Fat**, and allow the
   matching Health Connect permissions.
 - Readings land in their own **`Body Log`** tab, one row per day: the **first
-  reading before noon**. A second weigh-in never adds to the first, and an
+  reading between 4 AM and noon** (one just after midnight is still the night
+  before). A second weigh-in never adds to the first, and an
   evening one never replaces a morning one — the morning reading is the one the
   burn prices steps with.
 - The Health Report tab then offers a toggle: **InBody** or **Daily scale**.
@@ -157,8 +158,8 @@ already wrote. The new BMR applies from the scan's own date: today's row takes
 it as soon as the scan syncs, and days already over keep the BMR they had.
 
 **One scan a day: the morning one.** With a scale at home there are scans
-after meals too. The first scan before noon is the day's scan and weigh-in;
-with none before noon, the last. An evening scan never replaces a morning one,
+after meals too. The first scan between 4 AM and noon is the day's scan and weigh-in;
+with none then, the last. An evening scan never replaces a morning one,
 even when it arrives in a later sync. The scan's time and, when the InBody app
 names it, the device go into `Notes`: `7:30 AM, from the InBody app · InBody
 H30`.
@@ -266,7 +267,8 @@ The app's **Logs** screen shows each post it made.
   each day and each measure NutriBoii takes ONE source, never the sum, and
   Samsung Health wins outright whenever it has anything for that day, so the
   sheet matches what your phone shows. Another app only stands in when Samsung
-  is silent.
+  is silent, only if its count began before noon (a new phone's counter that
+  starts at 9 PM has not seen the day), and it never lowers a day's steps.
 - **The scale is a separate story.** Weight and body fat land in `Body Log`
   and never touch the activity numbers, the `Baselines` tab or the pace
   projection.

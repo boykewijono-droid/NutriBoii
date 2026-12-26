@@ -878,6 +878,22 @@ console.log('\n=== deleting a scan from the Health Report ===');
   eq('it says what happened', T(panel()), 'Deleted the 2026-10-04 scan (76.3 kg). That reading will not be imported again.');
   eq('and the scan history reloads without it', [...app.d.querySelectorAll('#view-trends .scan-del')].length, 1);
 
+  // refused, and cut off: each says what is known, and why
+  reply = { ok: false, error: 'Sheet is busy.' };
+  click(app, '[data-act="delScan"][data-date="2026-09-11"]');
+  click(app, '[data-act="delScanGo"]');
+  await settle();
+  eq('a refusal gives the reason', T(app.d.querySelector('#scanDel .err')), 'Nothing was deleted: Sheet is busy. Try again in a minute.');
+  click(app, '[data-act="delScanCancel"]');
+  const answering = app.w.fetch;
+  app.w.fetch = url => /script\.google\.com/.test(url) ? Promise.reject(new Error('Failed to fetch')) : answering(url);
+  click(app, '[data-act="delScan"][data-date="2026-09-11"]');
+  click(app, '[data-act="delScanGo"]');
+  await settle();
+  eq('no answer is not called "nothing deleted"', /^No answer came back \(Failed to fetch\), so the scan may or may not be deleted/.test(T(app.d.querySelector('#scanDel .err'))), true);
+  click(app, '[data-act="delScanCancel"]');
+  app.w.fetch = answering;
+
   // the next time, no address to paste; and a token the API rejects is forgotten
   reply = { ok: false, error: 'Bad or missing token.' };
   click(app, '[data-act="delScan"][data-date="2026-09-11"]');
@@ -966,6 +982,32 @@ console.log('\n=== scans: asked about after three weeks, quiet before; fresh dat
      ['The last InBody scan to arrive is 11 Sept (24 days ago). If you have scanned since, it has not reached NutriBoii, and your BMR and pace are still that scan’s.']);
   eq('clean', [old.errors, badTokens(old)], [[], []]);
   old.w.close();
+}
+
+console.log('\n=== the pace never mixes the gym InBody with the H30 ===');
+{
+  // Gym scans flat at 15.6 kg of fat; the H30 from 5 Dec loses 0.05 kg a day
+  // (0.35 a week) at 60 kg lean, from 14.0 kg.
+  const cell = async (days, every) => {
+    const base = [BASE_HEAD, '2026-10-20,75.6,20.6,15.6,34.3,1672,', '2026-11-20,75.6,20.6,15.6,34.3,1672,'];
+    for (let i = 0; i < days; i += every) {
+      const f = 14 - 0.05 * i;
+      base.push([new Date(Date.UTC(2026, 11, 5 + i)).toISOString().slice(0, 10), (60 + f).toFixed(3), (f / (60 + f) * 100).toFixed(2), f.toFixed(3), '', 1660, ''].join(','));
+    }
+    const app = await boot({ daily: daily(HISTORY), base: base.join('\n') }, { now: Date.UTC(2026, 11, 5 + days - 1, 6) });
+    click(app, '[data-view="trends"]');
+    const c = [...app.d.querySelectorAll('#view-trends .cell')].find(x => /Pace to/.test(T(x)));
+    const out = [T(c.querySelector('.big')), T(c), app.errors.concat(badTokens(app))];
+    app.w.close();
+    return out;
+  };
+  const early = await cell(14, 1);
+  eq('two weeks of H30 scans: too early, and it says why',
+     [early[0], /InBody H30 has 14 scans over 14 days/.test(early[1]), early[2]], ['Too early', true, []]);
+  // Day 42 (i=41): 11.95 kg of fat. 15% at 60 lean is 10.588: 1.362 to go
+  // at 0.35 a week = 3.9 weeks. With the gym scans in the fit it is slower.
+  const ready = await cell(42, 1);
+  eq('six weeks in, the H30 alone sets it: ~4 weeks', [ready[0], ready[2]], ['~4weeks', []]);
 }
 
 console.log('\n=== a sheet still on the old column names ===');
