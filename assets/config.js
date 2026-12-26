@@ -71,6 +71,10 @@ window.NUTRIBOII_CONFIG = {
      old gaining period into what should read as the current pace. Falls
      back to the last two scans if the window holds fewer than two. */
   projectionWindowDays: 120,
+
+  /* The day his own InBody H30 took over from the gym's InBody. The two
+     machines read body fat differently, so the pace never mixes them. */
+  homeInBodySince: "2026-12-05",
   weekDays:          7,     // "Week" view span
   trendDays:        30,     // Health Report intake chart span
 

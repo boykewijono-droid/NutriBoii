@@ -232,8 +232,11 @@ function logDay(p) {
                                ' (got "' + p.daytype + '").');
       p.daytype = dt;
     }
-    // A bad source refuses before anything is written, not halfway through.
+    // A bad source or number refuses before anything is written, not halfway
+    // through: calories used to go in before a blank fat was refused, and the
+    // corrected request then counted them twice.
     mealSourceParam(p);
+    checkAdds(p);
 
     var res = upsert(sh, DAILY_MAP, DAILY_COLS_N, date, p);
 
@@ -279,6 +282,15 @@ var ADD_MAP = {
   addfat: 5, addfatg: 5,
   addcarbs: 6, addcarbsg: 6
 };
+
+/** Every add… value must be a number, checked before the first is written. */
+function checkAdds(p) {
+  for (var key in p) {
+    if (ADD_MAP[key] && toNum(p[key]) == null) {
+      throw new Error('"' + key + '" must be a number (got "' + p[key] + '"). Nothing was logged.');
+    }
+  }
+}
 
 function addTotals(sh, row, p) {
   var out = {}, seen = {};
@@ -391,13 +403,15 @@ function unlogMeal(p) {
 
     // Take them back off the totals. Never below zero: a negative day is a
     // symptom, not a number worth keeping.
-    var totals = {}, clamped = [];
-    for (var col = 3; col <= 6; col++) {
-      if (subs[col] == null) continue;
+    var totals = {}, clamped = [], col;
+    for (col = 3; col <= 6; col++) {
       // unlog only ever takes away. A negative would quietly ADD, through an
       // action whose whole name promises the opposite.
-      if (subs[col] < 0) throw new Error(headerName(sh, col) + ' to take off cannot be negative (got ' +
+      if (subs[col] != null && subs[col] < 0) throw new Error(headerName(sh, col) + ' to take off cannot be negative (got ' +
         subs[col] + '). unlog only ever takes off; to add, use action=log.');
+    }
+    for (col = 3; col <= 6; col++) {
+      if (subs[col] == null) continue;
       totals[headerName(sh, col)] = shiftTotal(sh, row, col, -subs[col], clamped);
     }
 
@@ -405,6 +419,14 @@ function unlogMeal(p) {
     sh.getRange(row, 14).setValue(lines.join('\n').replace(/^\n+|\n+$/g, ''));
     writeDerived(sh, row);
     var fatNote = clearFatNote(sh, row);
+    // The day's only meal gone: nothing is logged, which is blank, not 0. A 0
+    // reads as a day of eating nothing, a deficit of the whole burn.
+    var emptied = totals[headerName(sh, 3)] === 0 && !lines.some(function (l) { return /^\s*[-•*]\s+/.test(l); });
+    if (emptied) {
+      sh.getRange(row, 3, 1, 4).setValue('');
+      for (col = 3; col <= 6; col++) totals[headerName(sh, col)] = null;
+      writeDerived(sh, row);
+    }
     var day = readRow(sh, DAILY_MAP, DAILY_COLS_N, date);
 
     return {
@@ -417,7 +439,8 @@ function unlogMeal(p) {
       summary: 'Removed ' + (dupes ? 'one of ' + dupes + ' identical lines, ' : '') +
         '"' + line.trim() + '" and took ' + kcal + ' kcal back off ' + date +
         (dupes ? ' (' + (dupes - 1) + ' still there)' : '') +
-        (clamped.length ? ' (' + clamped.join(', ') + ' would have gone below zero, so held at 0)' : '') +
+        (clamped.length ? ' (' + clamped.join(', ') + ' would have gone below zero, so ' + (emptied ? 'cleared' : 'held at 0') + ')' : '') +
+        (emptied ? '. No meals are left that day, so its totals are blank' : '') +
         (fatNote ? '. Fat is back within the limit, so "' + fatNote + '" went too' : '') +
         '. The day now: ' + summarise(day) + '.'
     };
@@ -583,7 +606,11 @@ function recomputeAllDays() {
  * no n= is never treated as a repeat. */
 var INBOX_TAB = 'Inbox';
 var INBOX_HEAD = ['Request', 'Status', 'Result', 'Done'];
-var INBOX_KEEP = 200;              // rows kept; older finished ones go
+/* Deleting old rows moves every row below them up, and Chat reads its result
+ * back by row number. Trimming at each request past 200 made every read land
+ * on the empty row below. So it trims rarely, 200 rows at a time. */
+var INBOX_KEEP = 200;              // rows left after a trim; older finished ones go
+var INBOX_TRIM_AT = 400;           // and it trims only once there are more than this
 
 /** Run ONCE from the editor: makes the tab and the one-minute trigger.
  *  Running it again replaces the trigger rather than adding a second. */
@@ -663,7 +690,7 @@ function processInbox() {
       sh.getRange(i + 2, 2, 1, 3).setValues([[status, result, nowSGT()]]);
     }
     // Keep the tab short: the oldest finished rows go once it passes the cap.
-    var extra = sh.getLastRow() - 1 - INBOX_KEEP;
+    var rows = sh.getLastRow() - 1, extra = rows > INBOX_TRIM_AT ? rows - INBOX_KEEP : 0;
     if (extra > 0 && typeof sh.deleteRows === 'function') sh.deleteRows(2, extra);
   } finally {
     lock.releaseLock();
@@ -915,6 +942,9 @@ function dayAdjustment(row) {
            fatTotal: f == null ? null : Math.round((f + fat) * 10) / 10 };
 }
 
+/** The day's "what pushed fat over" lines, in every wording Chat has used. */
+var FAT_LINE = /^\s*(?:fat\s+(?:over|also)|more\s+fat)\b/i;
+
 /** After a meal comes out or shrinks, a "fat over from ..." line can be left
  *  saying something no longer true. Once the day's fat is known and back
  *  within the limit, it goes. Blank fat is unknown, not under: it stays. On a
@@ -927,9 +957,9 @@ function clearFatNote(sh, row) {
     ? (numOrNull(sh.getRange(row, EST_KCAL_COL).getValue()) || 0) / 9 : 0;
   if (Number(fat) + adj > fatLimit()) return null;
   var lines = String(sh.getRange(row, 14).getValue() || '').split('\n');
-  var gone = lines.filter(function (l) { return /^\s*fat over\b/i.test(l); });
+  var gone = lines.filter(function (l) { return FAT_LINE.test(l); });
   if (!gone.length) return null;
-  sh.getRange(row, 14).setValue(lines.filter(function (l) { return !/^\s*fat over\b/i.test(l); })
+  sh.getRange(row, 14).setValue(lines.filter(function (l) { return !FAT_LINE.test(l); })
     .join('\n').replace(/^\n+|\n+$/g, ''));
   return gone.join(' | ').trim();
 }
@@ -1129,6 +1159,12 @@ function hsSync(e) {
       delete t.superseded;
       var p = {};
       if (t.steps != null) p.steps = t.steps;
+      // A stand-in count never lowers what the day already has: a new phone's
+      // own counter must not replace the old phone's Samsung total.
+      if (t.stepsStandIn) {
+        var had = findRow(sh, date), hadSteps = had ? numOrNull(sh.getRange(had, 7).getValue()) : null;
+        if (hadSteps != null && hadSteps > t.steps) delete p.steps;
+      }
       // ActiveCal is no longer written: Samsung never sends its activity
       // calories, and what Health Sync sends in their place was never them.
       if (t.exerciseCal != null) {
@@ -1210,6 +1246,11 @@ function hsSgtMinutes(ms) {
   return Math.floor(((ms + 8 * 3600000) % 86400000 + 86400000) % 86400000 / 60000);
 }
 
+/* "Morning" is 4 AM to noon. A reading just after midnight is still last
+ * night's body: on 21 Nov 2026 one at 1:07 AM was kept over the morning's. */
+var MORNING_FROM = 4;
+function isMorningHour(h) { return h >= MORNING_FROM && h < 12; }
+
 /** Should a reading taken at `ms` replace the one already kept for its day,
  *  measured at `had` ("2026-12-06 7:42 AM", "7:42 AM", a Date, or blank)?
  *  A morning reading beats an evening one; between two mornings the earlier
@@ -1221,7 +1262,7 @@ function readingBeats(ms, had) {
   var m = String(had == null ? '' : had).match(/(\d{1,2}):(\d{2})\s*([AP]M)/i);
   if (!m) return true;
   var hadMin = (+m[1] % 12 + (m[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + +m[2];
-  var mine = hsSgtMinutes(ms), am = mine < 720, hadAm = hadMin < 720;
+  var mine = hsSgtMinutes(ms), am = isMorningHour(Math.floor(mine / 60)), hadAm = isMorningHour(Math.floor(hadMin / 60));
   if (am !== hadAm) return am;
   return am ? mine <= hadMin : mine >= hadMin;
 }
@@ -1244,7 +1285,7 @@ function hsMorningFirst(list) {
   list.forEach(function (r) {
     var k = r.date + '|' + r.type, cur = best[k];
     if (!cur) { best[k] = r; return; }
-    var am = hsSgtHour(r.at) < 12, curAm = hsSgtHour(cur.at) < 12;
+    var am = isMorningHour(hsSgtHour(r.at)), curAm = isMorningHour(hsSgtHour(cur.at));
     if (am && (!curAm || r.at < cur.at)) best[k] = r;
     else if (!am && !curAm && r.at > cur.at) best[k] = r;
   });
@@ -1676,7 +1717,17 @@ function hsRollup(store, date) {
     return top ? { value: Math.round(top.value), origin: top.origin } : null;
   }
 
-  var steps = best('steps');
+  // With Samsung silent, another app's own step records stand in only if they
+  // began before noon. On 24 Dec 2026 a new phone's counter started at 9:17 PM
+  // and its 191 steps were written as the whole day. Unknown is left alone.
+  var firstStep = {};
+  recs.forEach(function (r) {
+    var a = Date.parse(r.start);
+    if (r.type === 'steps' && !(firstStep[r.origin] <= a)) firstStep[r.origin] = a;
+  });
+  var steps = best('steps', function (r) {
+    return r.origin === 'aggregate' || HS_PREFER.indexOf(r.origin) >= 0 || hsSgtHour(firstStep[r.origin]) < 12 ? 1 : 0;
+  });
   // Samsung Health maps a workout's calories to total-calorie records spanning
   // the session. Active-calorie records inside sessions are the fallback.
   // With no sessions at all, a workout-shaped calorie record stands in.
@@ -1709,13 +1760,16 @@ function hsRollup(store, date) {
     } else {
       workouts.forEach(function (w) { inside += hsCadence(w.type) * (w.b - w.a) / 60000; });
     }
-    wSteps = Math.round(Math.min(dayTotal, inside));
+    // with the day's steps unknown there is nothing to cap it by; the burn
+    // caps it at the day's steps itself
+    wSteps = Math.round(steps ? Math.min(dayTotal, inside) : inside);
   }
 
   return {
     superseded: superseded,
     gym: gym,
     steps: steps ? steps.value : null,
+    stepsStandIn: !!steps && steps.origin !== 'aggregate' && HS_PREFER.indexOf(steps.origin) < 0,
     exerciseCal: exercise ? exercise.value : null,
     exerciseMin: exMin == null ? null : Math.round(exMin),
     workoutSteps: wSteps,
@@ -1874,6 +1928,12 @@ function hsSave(sh, store) {
 /** Write only the fields actually supplied. Absent leaves the cell alone;
  *  an empty string clears it; 0 writes a real zero. */
 function upsert(sh, map, nCols, date, p) {
+  // Check every number first, so a refusal leaves the sheet as it was.
+  for (var k in p) {
+    if (map[k] && map[k][1] && p[k] != null && String(p[k]).trim() !== '' && toNum(p[k]) == null) {
+      throw new Error('"' + k + '" must be a number (got "' + p[k] + '"). Nothing was written.');
+    }
+  }
   var row = findRow(sh, date);
   var created = false;
   if (!row) {
@@ -2042,11 +2102,11 @@ function cleanMorningWeights() {
 }
 
 /** The Body Log's Measured cell, as text ("2026-09-24 8:19 AM") or as a date
- *  if Sheets has converted it: was it before noon in Singapore? */
+ *  if Sheets has converted it: was it morning (4 AM to noon) in Singapore? */
 function isMorning(v) {
-  if (v instanceof Date) return +Utilities.formatDate(v, 'Asia/Singapore', 'H') < 12;
-  var m = String(v || '').match(/\d{1,2}:\d{2}\s*(AM|PM)/i);
-  return !!m && m[1].toUpperCase() === 'AM';
+  if (v instanceof Date) return isMorningHour(hsSgtHour(v.getTime()));
+  var m = String(v || '').match(/(\d{1,2}):\d{2}\s*(AM|PM)/i);
+  return !!m && m[2].toUpperCase() === 'AM' && isMorningHour(+m[1] % 12);
 }
 
 function numOrNull(x) {

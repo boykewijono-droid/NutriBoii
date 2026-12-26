@@ -55,6 +55,21 @@ eq('"driven by:"',                        fatDrivers('Over by 12g. driven by: ch
 eq('nothing fatty, nothing reported',     fatDrivers('clean day, hit protein early'), []);
 eq('empty note',                          fatDrivers(''), []);
 
+console.log('\n=== fat drivers: line by line ===');
+eq('the next meal is not a food',
+   fatDrivers('- crab (400 kcal, F30)\nfat over from chilli crab\n- protein shake, low fat milk, strawberries (245 kcal, P33)'), ['chilli crab']);
+eq('every fat line is read, in any wording',
+   fatDrivers('fat over from pizza\n- cake (400 kcal)\nfat also from cheesecake, banh mi\nmore fat from granola'),
+   ['pizza', 'cheesecake', 'banh mi', 'granola']);
+eq('a meal is never read as the list', fatDrivers('- low fat latte from starbucks (120 kcal)\nfat over from satay'), ['satay']);
+eq('a list in brackets is split', fatDrivers('fat over from omelette (eggs + tuna) + pizza'), ['omelette', 'eggs', 'tuna', 'pizza']);
+
+console.log('\n=== morning is 4 AM to noon ===');
+const isMorningStamp = new Function(slice('function isMorningStamp', '/** How much of the activity burn') + '\nreturn isMorningStamp;')();
+eq('1:07 AM and 12:30 AM are not; 4:00 AM, 11:59 AM and 07:55 are; 12:10 PM and 20:19 are not',
+   ['1:07 AM', '12:30 AM', '4:00 AM', '11:59 AM', '07:55', '12:10 PM', '20:19'].map(t => isMorningStamp('2026-11-21 ' + t)),
+   [false, false, true, true, true, false, false]);
+
 console.log('\n=== gym ===');
 const day = (g, t) => ({ gym: g, dayType: t || null });
 eq('Yes counts',                   gym.gymState(day('Yes')), 'yes');

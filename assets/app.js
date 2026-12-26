@@ -355,20 +355,24 @@ function cleanItem(t) {
 
 function fatDrivers(notes) {
   if (!notes) return [];
-  var n = String(notes).toLowerCase();
+  var n = String(notes).toLowerCase(), named = [];
 
   // 1. The note names the culprits itself: "fat over from chocolate + cashews",
   //    "fat near ceiling from x, y", "driven by: x, y". Those are the writer's
-  //    own words, so they win outright.
-  var m = n.match(/(?:\bdriven by\b|\bfat\b(?![- ]?free)[^.;|]*?\bfrom\b)\s*:?\s*([^.;|]+)/);
-  if (m) {
-    var named = [];
-    m[1].split(/\s*(?:,|\+|&|\/|\band\b|\bwith\b)\s*/).forEach(function (part) {
+  //    own words, so they win outright. Read line by line, every such line and
+  //    never a meal: reading past the end of the line named the next meal's
+  //    calories as a food, and stopping at the first missed the later ones.
+  n.split(/\r?\n/).forEach(function (line) {
+    if (/^\s*[-•*]\s/.test(line)) return;
+    var m = line.match(/(?:\bdriven by\b|\bfat\b(?![- ]?free)[^.;|]*?\bfrom\b)\s*:?\s*([^.;|]+)/);
+    if (!m) return;
+    // "omelette (eggs + tuna) + pizza" is a list inside a list
+    m[1].replace(/\(([^()]*[+,&][^()]*)\)/g, ' + $1 + ').split(/\s*(?:,|\+|&|\/|\band\b|\bwith\b)\s*/).forEach(function (part) {
       var item = cleanItem(part);
       if (item && named.indexOf(item) < 0) named.push(item);
     });
-    if (named.length) return named.slice(0, 5);
-  }
+  });
+  if (named.length) return named.slice(0, 10);
 
   // 2. Otherwise sweep for known fat sources, reported in the order written.
   //    "no butter" and "without oil" are skipped.
@@ -445,14 +449,15 @@ function cleanMorningWeights(scale) {
   return out.sort(function (x, y) { return x.date < y.date ? -1 : x.date > y.date ? 1 : 0; });
 }
 
-/** Was a weigh-in's "Measured" stamp before noon? It is written as
+/** Was a weigh-in's "Measured" stamp in the morning, 4 AM to noon? Just after
+ *  midnight is still the night before, as in sheet/api.gs. It is written as
  *  "2026-09-24 8:19 AM"; a 24-hour "20:19" is read by its hour too, so a
  *  reformatted cell cannot silently throw every weigh-in away. */
 function isMorningStamp(v) {
   var m = String(v || '').match(/(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?/i);
   if (!m) return false;
-  if (m[3]) return m[3].toUpperCase() === 'AM';
-  return +m[1] < 12;
+  var h = m[3] ? +m[1] % 12 + (m[3].toUpperCase() === 'PM' ? 12 : 0) : +m[1];
+  return h >= 4 && h < 12;
 }
 
 /** How much of the activity burn to count: Targets' activity_factor_pct, 100
@@ -955,6 +960,21 @@ function rollingDeficit(endDate, n) {
 /* --- the "why": projection to the body-fat goal ------------------------ */
 function projection(targets) {
   var s = M.scans.filter(function (x) { return x.weight != null && x.fatMass != null; });
+  var goalPct = targets.bodyfat_goal_pct == null ? 15 : targets.bodyfat_goal_pct;
+
+  // One machine at a time. The gym's InBody and his own H30 read body fat
+  // differently, and a line through both measures the change of machine. The
+  // H30 is daily and noisy (16.7% to 22.8% in two weeks), so it sets the pace
+  // only once it has six weeks behind it.
+  var home = CFG.homeInBodySince, newest = s[s.length - 1];
+  if (home && newest && newest.date >= home) {
+    s = s.filter(function (x) { return x.date >= home; });
+    var had = daysBetween(s[0].date, newest.date) + 1;
+    if (s.length < 10 || had < SCALE_MIN_DAYS) {
+      return { state: 'early', current: newest, goalPct: goalPct, scans: s.length, span: had,
+               toLose: newest.fatMass - (newest.weight - newest.fatMass) / (1 - goalPct / 100) * goalPct / 100 };
+    }
+  }
   if (s.length < 2) return { state: s.length ? 'need-more' : 'none', scans: s.length, latest: s[s.length - 1] || null };
 
   // Fit the rate over a recent TIME window, not a fixed number of scans.
@@ -976,7 +996,6 @@ function projection(targets) {
   var ratePerWeek = -slope;
 
   var cur = s[s.length - 1];
-  var goalPct = targets.bodyfat_goal_pct == null ? 15 : targets.bodyfat_goal_pct;
   var lean = cur.weight - cur.fatMass;             // held constant: protein protects it
   var goalWeight = lean / (1 - goalPct / 100);
   var goalFat = goalWeight * goalPct / 100;
@@ -2091,6 +2110,11 @@ function projectionCell(p, t) {
   if (p.state === 'need-more')
     return '<div class="cell">' + lbl + '<span class="big none">1 scan</span>' +
       '<span class="sub">Currently ' + nf(p.latest.bf, 1) + '% body fat. A second scan sets the pace.</span></div>';
+  if (p.state === 'early')
+    return '<div class="cell">' + lbl + '<span class="big none">Too early</span>' +
+      '<span class="sub">Your InBody H30 has ' + p.scans + ' scan' + (p.scans === 1 ? '' : 's') + ' over ' + p.span +
+      ' day' + (p.span === 1 ? '' : 's') + '. It sets the pace after six weeks; the gym’s InBody reads differently, so the two are not mixed.' +
+      (p.toLose > 0 ? ' ' + nf(p.toLose, 1) + ' kg of fat to lose from ' + nf(p.current.bf, 1) + '%.' : '') + '</span></div>';
   if (p.state === 'reached')
     return '<div class="cell">' + lbl + '<span class="big good">Reached</span>' +
       '<span class="sub">' + nf(p.current.bf, 1) + '% at the last scan.</span></div>';
@@ -2608,7 +2632,7 @@ function deleteScanNow() {
     .then(function (t) {
       var o;
       try { o = JSON.parse(t); } catch (e) { throw new Error('the reply was not what NutriBoii expected'); }
-      if (!o.ok) throw new Error(o.error || 'not deleted');
+      if (!o.ok) { var no = new Error(o.error || 'not deleted'); no.refused = true; throw no; }
       scanDel = { date: date, done: true, msg: o.summary || 'Deleted.' };
       paintScanDel();
       // the "deleted" note clears itself, rather than staying on every repaint
@@ -2617,11 +2641,15 @@ function deleteScanNow() {
     })
     .catch(function (e) {
       var m = String(e && e.message || e);
-      if (/token/i.test(m)) {
+      if (e && e.refused && /token/i.test(m)) {
         try { localStorage.removeItem(API_KEY); } catch (err) {}
         m = 'The address was not accepted (' + m + '). Copy it again from the HC Webhook app and paste it here.';
+      } else if (e && e.refused) {
+        m = 'Nothing was deleted: ' + m.replace(/\.+$/, '') + '. Try again in a minute.';
       } else {
-        m = 'Nothing was deleted: ' + m.replace(/.+$/, '') + '. Check the connection and try again.';
+        // no answer is not a no: the sheet may have done it before the line dropped
+        m = 'No answer came back (' + m.replace(/\.+$/, '') + '), so the scan may or may not be deleted. ' +
+          'Check the connection and try again: deleting twice is harmless.';
       }
       scanDel = { date: date, msg: m };
       paintScanDel();

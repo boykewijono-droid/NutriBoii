@@ -8,6 +8,50 @@ here in the same commit. A change that needs something done outside the repo
 (redeploying `api.gs`, re-pasting Chat's instructions, a setting in the
 Targets tab) says so under **To apply**.
 
+## 1.13 · 26 Dec 2026
+
+Nine bugs from a full check of the code against the live sheet:
+
+- **A meal can no longer be half logged.** A blank or unreadable number is
+  refused before anything is written. It used to be refused after the calories
+  went in, and the corrected request counted them twice.
+- **Chat finds its Inbox result again.** The tab trimmed one row at every
+  request past 200, so the row Chat went back to was always empty. It now trims
+  200 rows at a time past 400, and Chat looks for its `n=`.
+- **A phone's own step counter that starts after noon is not taken as the day's
+  steps**, and no stand-in count lowers a day's steps. On 24 Dec a new phone
+  counted 191 steps from 9:17 PM and that was written as the whole day.
+- **The pace to 15% never mixes the gym's InBody with the H30.** It says "Too
+  early" until the H30 has ten scans across six weeks (`homeInBodySince` in
+  `assets/config.js`).
+- **"Driven by" names only foods.** It stops at the end of the line instead of
+  running into the next meal, and reads every "fat over" line of the day.
+- "Fat also from" and "more fat from" lines go too once fat is back within the
+  limit.
+- A failed scan delete says why, and no longer claims nothing was deleted when
+  no answer came back.
+- Removing a day's only meal leaves its totals blank, not 0 kcal.
+- "Morning" starts at 4 AM, so a weigh-in just after midnight no longer beats
+  the real one.
+
+To apply, in this order:
+
+1. Redeploy `api.gs`: paste, save, then Deploy → Manage deployments → ✏️ →
+   Version: New version on the one active deployment.
+2. Merge to `main` (the dashboard follows within ten minutes).
+3. Re-paste Chat's instructions (`sheet/claude-project-instructions.md`).
+4. Correct 24 Dec's steps from Samsung Health: tell Chat the number.
+
+## 1.12.1 · 26 Dec 2026
+
+- **Chat no longer asks "Log it?".** It logs what Boii says he ate, then shows
+  a summary to check: each ingredient's weight, calories, protein, fat and
+  carbs. Changes and removals he asks for run straight away too. Deleting a
+  scan still needs his yes.
+- Chat no longer asks for the day type; its rule contradicted itself.
+
+To apply: re-paste Chat's instructions (`sheet/claude-project-instructions.md`).
+
 ## 1.12 · 6 Dec 2026
 
 - **The InBody H30 is the daily scale; the Mi scale is retired.** Each H30

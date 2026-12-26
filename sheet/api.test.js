@@ -593,7 +593,7 @@ console.log('\n=== unlog never touches the fat line, only meals ===');
   ok('the meal bullet goes', out.ok && !/- char kway teow/.test(String(o.Notes)), String(o.Notes));
   ok('the fat line stays: it is not a meal and carries no calories',
      /fat over from char kway teow/.test(String(o.Notes)), String(o.Notes));
-  ok('the total drops by the meal only', o.Cal_Eaten === 0, 'got ' + o.Cal_Eaten);
+  ok('the total drops by the meal only', o.Cal_Eaten === '', 'got ' + o.Cal_Eaten);
 }
 
 console.log('\n=== unlog: a line with no bracket asks, it does not invent ===');
@@ -620,9 +620,14 @@ console.log('\n=== unlog holds at zero rather than going negative ===');
   sh.getRange(2, 1, 1, 14).setValues([['2026-09-22', '', 300, 10, '', '', '', '', '', 1672, '', '', '', '- big dinner (900 kcal)']]);
   const out = asJson(call(sheets, store, { token: 'TESTTOKEN', action: 'unlog', format: 'json',
     date: '2026-09-22', match: 'dinner' }));
-  ok('a total that would go below zero is held at zero',
-     out.ok && rowOf(sheets, 'Daily Log', '2026-09-22')[2] === 0, JSON.stringify(out));
-  ok('and the reply says so plainly', /held at 0/.test(out.summary), out.summary);
+  ok('it was the only meal, so the total is blank, never negative',
+     out.ok && rowOf(sheets, 'Daily Log', '2026-09-22')[2] === '', JSON.stringify(out));
+  ok('and the reply says so plainly', /below zero, so cleared/.test(out.summary), out.summary);
+  sh.getRange(2, 1, 1, 14).setValues([['2026-09-22', '', 300, 10, '', '', '', '', '', 1672, '', '', '', '- big dinner (900 kcal)\n- kopi (80 kcal)']]);
+  const held = asJson(call(sheets, store, { token: 'TESTTOKEN', action: 'unlog', format: 'json',
+    date: '2026-09-22', match: 'dinner' }));
+  ok('with a meal still there, it is held at zero',
+     held.ok && rowOf(sheets, 'Daily Log', '2026-09-22')[2] === 0 && /held at 0/.test(held.summary), JSON.stringify(held));
 }
 
 /* ---- changing a meal: half a portion, or the wrong food ---------------- */
@@ -1115,6 +1120,59 @@ console.log('\n=== the adjustment for estimated meals ===');
   ok('the Inbox carries the source through', res[1] === 'ok' && /chicken rice \(520 kcal, P32 F18 C60, estimate\)/.test(named(ib, today).Notes),
      JSON.stringify(res));
   ok('...and its result is the summary with the adjustment', /520 kcal logged \+ 78 for estimated meals/.test(res[2]), res[2]);
+}
+
+console.log('\n=== a meal is logged whole or not at all ===');
+{
+  const { sheets, store } = setup();
+  const m = { addCalories: '520', addProtein: '32', addFat: '', addCarbs: '60', mealNote: 'chicken rice' };
+  const bad = meal(sheets, store, m);
+  ok('a blank fat refuses the meal', !bad.ok && /Nothing was logged/.test(bad.error), JSON.stringify(bad));
+  ok('...and no part of it was written', !rowOf(sheets, 'Daily Log', D));
+  meal(sheets, store, Object.assign({}, m, { addFat: '18' }));
+  ok('resent with the number, 520 counts once', dayRow(sheets).Cal_Eaten === 520, dayRow(sheets).Cal_Eaten);
+  const set = meal(sheets, store, { calories: '900', fat: 'lots' });
+  ok('a bad day total writes nothing either', !set.ok && dayRow(sheets).Cal_Eaten === 520, dayRow(sheets).Cal_Eaten);
+}
+
+console.log('\n=== removing the day\'s only meal leaves nothing logged, not 0 kcal ===');
+{
+  const { sheets, store } = setup();
+  meal(sheets, store, { bmr: '1672', addCalories: '520', addProtein: '32', addFat: '18', addCarbs: '60', mealNote: 'chicken rice' });
+  const out = meal(sheets, store, { action: 'unlog', match: 'chicken' });
+  const o = dayRow(sheets);
+  ok('totals and deficit are blank', [o.Cal_Eaten, o.Protein_g, o.Fat_g, o.Carbs_g, o.Deficit].every(v => v === ''), JSON.stringify(o));
+  ok('the burn stays', o.TDEE === 1672, o.TDEE);
+  ok('and the reply says so', /No meals are left/.test(out.summary), out.summary);
+}
+
+console.log('\n=== every fat line goes once fat is back within the limit ===');
+{
+  const { sheets, store } = setup();
+  meal(sheets, store, { addCalories: '900', addFat: '60', mealNote: 'nasi lemak' });
+  meal(sheets, store, { addCalories: '400', addFat: '30', mealNote: 'cheesecake' });
+  meal(sheets, store, { noteLine: 'fat over from nasi lemak' });
+  meal(sheets, store, { noteLine: 'fat also from cheesecake' });
+  meal(sheets, store, { action: 'unlog', match: 'cheesecake' });
+  ok('only the meal is left', dayRow(sheets).Notes === '- nasi lemak (900 kcal, F60)' || !/^fat/m.test(dayRow(sheets).Notes), dayRow(sheets).Notes);
+}
+
+console.log('\n=== inbox: rows stay put between rare trims ===');
+{
+  const { sheets, store } = inboxWorld();
+  const sh = sheets['Inbox'];
+  sh.deleteRows = (r, k) => { sh._grid.splice(r - 1, k); };
+  const fill = (from, to) => { for (let i = from; i <= to; i++) sh.getRange(i, 1, 1, 4).setValues([['action=log&n=old' + i, 'ok', '', '']]); };
+  fill(2, 201);
+  append(sheets, 'action=log&date=' + D + '&addCalories=80&mealNote=kopi&n=fresh1');
+  tick(sheets, store);
+  ok('request 201 is still on row 202, with its result', /fresh1/.test((sh._grid[201] || [])[0]) && sh._grid[201][1] === 'ok', JSON.stringify(sh._grid[201]));
+  fill(203, 401);
+  append(sheets, 'action=log&date=' + D + '&addCalories=90&mealNote=teh&n=fresh2');
+  tick(sheets, store);
+  ok('past 400 it trims to 200, keeping the newest', inboxRows(sheets).length === 200 && /fresh2/.test(sh._grid[200][0]) && sh._grid[200][1] === 'ok',
+     inboxRows(sheets).length);
+  ok('both were logged', dayRow(sheets).Cal_Eaten === 170, dayRow(sheets).Cal_Eaten);
 }
 
 console.log('\n' + '='.repeat(46));
