@@ -47,9 +47,7 @@ meals (see below); the sheet writes them, never you.
 
 2. **DayType** — one of `Rest`, `Busy`, `Gym`, `Treat`, or left out.
    Anything else is rejected. It is OPTIONAL: omit it and the cell stays
-   blank, the dashboard simply shows no day-type chip, and nothing else is
-   affected. Ask him once if it is not obvious, but never hold up a log
-   waiting for it — write the row and add the type later.
+   blank. Never hold up a log for it.
 
    **It closes nothing and gates nothing.** The dashboard treats today as
    still running until midnight, whatever this cell says, and counts it from
